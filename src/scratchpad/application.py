@@ -29,6 +29,35 @@ window {
   background: @window_bg_color;
 }
 
+/* Markdown 悬浮键：自绘 osd 观感。不能用 osd 类——GTK4 内置主题的
+   `.osd popover.background > contents` 规则会把按键子树里的弹框涂成
+   黑底（白天主题黑框的根因，1.17.9） */
+.md-key {
+  color: #eeeeec;
+  background-image: none;
+  background-color: rgba(38, 38, 38, 0.75);
+  background-clip: padding-box;
+}
+.md-key:hover, .md-key:active, .md-key:checked {
+  background-color: rgba(12, 12, 12, 0.85);
+}
+
+/* Markdown 工具条卡片：非弹出层（Popover 高度分配异常，1.17.9 弃用），
+   直接浮在 overlay 里；配色用主题变量——明浅暗深，天然随主题 */
+.md-bar {
+  background-color: @popover_bg_color;
+  color: @popover_fg_color;
+  border: 1px solid alpha(@window_fg_color, 0.15);
+  border-radius: 10px;
+  box-shadow: 0 3px 12px alpha(black, 0.22);
+}
+.md-bar button {
+  font-size: 9pt;
+  min-width: 0;
+  padding: 1px 7px;
+  margin: 0;
+}
+
 /* 悬浮侧边栏：圆角卡片 + 阴影，浮在正文之上，开关时不改变编辑区宽度 */
 .sidebar-float {
   background: @sidebar_bg_color;

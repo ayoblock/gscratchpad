@@ -172,7 +172,7 @@ class EditorPage(Gtk.Box):
         self._src_overlay.set_child(self.source_scroller)
         self._src_overlay.set_hexpand(True)
         self._md_key = self._build_md_toolbar()
-        self._src_overlay.add_overlay(self._md_key)
+        self._src_overlay.add_overlay(self._md_top)
 
         # ---- 写作模式：把滚动区收窄并在编辑区居中（宽度按百分比可调）
         # 用「Box（撑满）+ 两侧 hexpand 空白 + 固定宽度子滚动区」实现居中，
@@ -1195,21 +1195,27 @@ class EditorPage(Gtk.Box):
         "code-block": "围栏代码块",
     }
 
-    def _build_md_toolbar(self) -> Gtk.MenuButton:
-        """编辑区左上角悬浮键：点击式开合、键右侧弹出的单行工具条。
+    def _build_md_toolbar(self) -> Gtk.ToggleButton:
+        """编辑区左上角悬浮键 + 可开关的单行悬浮工具条卡片。
 
-        1.17.7 按用户反馈调整：键从右下角移到左上角、去掉 flat 让 osd
-        底色真正显形（不再「太淡」）；弹框由两行改单行。
-        1.17.8 再按反馈调整：① 弹框样式回归主题默认（去掉 1.17.7 的
-        强制浅底 CSS，随明暗主题变化）；② 弹框从键的右侧弹出
-        （set_position(RIGHT)，GTK 自动约束在窗口内不越界）；
-        ③ 点击式持久化——autohide=False（GTK 4.22 无 modal 属性），
-        点编辑器、点格式化按钮都不收回，只有再点一次悬浮键才收回
-        （_on_md_button 不再 popdown）。
+        演进史：1.17.7 MenuButton+Popover（右下→左上、两行→单行）；
+        1.17.8 右侧弹出 + autohide 点击式；1.17.9 黑底根因修复（去掉
+        被 GTK4 主题 `.osd popover…` 规则串染的 osd 类）。
+        1.17.9 二轮：发现 Popover 弹出层对子控件的高度分配异常——
+        自然高 ~18px 的按钮被稳定拉伸到 42px（Pango 布局实测仅 8×14，
+        是分配层拉伸而非字体/换行；CSS min-height/size_request 均压不
+        回去）。弃用 Popover，改为「悬浮键 + Overlay 内悬浮卡片」：
+        - 悬浮键 Gtk.ToggleButton("Aa")，md-key 自绘深色圆钮；
+        - 工具条卡片 self._md_bar 直接作为 overlay 子件（非弹出层），
+          尺寸/配色完全可控，md-bar 类用 @popover_bg_color 等**主题
+          变量**上色——明主题浅底、暗主题深底，天然随主题；
+        - 开合即 key.toggled → bar.set_visible：点编辑器、点格式化按钮
+          都不收回，再点一次悬浮键才收回（点击式持久化语义不变）；
+        - 卡片在编辑区顶部悬浮、不越出窗口（本来就在窗口内部）。
         """
-        row = Gtk.Box(
+        bar = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=2,
+            spacing=1,
             margin_top=4, margin_bottom=4, margin_start=6, margin_end=6,
         )
         for label, kind in self.MD_BUTTONS:
@@ -1217,28 +1223,38 @@ class EditorPage(Gtk.Box):
             btn.set_css_classes(["flat"])
             btn.set_tooltip_text(self.MD_LABELS.get(kind, kind))
             btn.connect("clicked", self._on_md_button, kind)
-            row.append(btn)
-        popover = Gtk.Popover()
-        popover.set_child(row)
-        # 点击式持久化：点击外部/编辑器不自动收回，由悬浮键再点一次关闭
-        # （GTK 4.22 已移除 Popover 的 modal 属性，autohide=False 即足够）
-        popover.set_autohide(False)
-        key = Gtk.MenuButton(popover=popover)
-        # MenuButton 由自身 direction 决定弹框方向：RIGHT = 从键的右侧
-        # 弹出（GTK 会自动约束保证弹框完整落在窗口内）
-        key.set_direction(Gtk.ArrowType.RIGHT)
-        key.set_child(Gtk.Label(label="Aa"))
-        key.set_css_classes(["osd", "circular"])
-        key.set_halign(Gtk.Align.START)
-        key.set_valign(Gtk.Align.START)
-        key.set_margin_top(6)
-        key.set_margin_start(6)
+            btn.set_size_request(-1, 22)
+            bar.append(btn)
+        bar.set_css_classes(["md-bar"])
+        bar.set_visible(False)  # 初始收起，点悬浮键展开
+
+        key = Gtk.ToggleButton(label="Aa")
+        key.set_css_classes(["md-key", "circular"])
         key.set_tooltip_text("Markdown 格式化工具条")
+        key.connect("toggled", self._on_md_key_toggled)
+
+        # 悬浮键在上、卡片在下，整体锚定 overlay 左上角
+        col = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=4,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+            margin_top=6,
+            margin_start=6,
+        )
+        col.append(key)
+        col.append(bar)
+        self._md_top = col
+        self._md_bar = bar
         return key
+
+    def _on_md_key_toggled(self, key: Gtk.ToggleButton) -> None:
+        # 点击式持久化：开合只由悬浮键控制
+        self._md_bar.set_visible(key.get_active())
 
     def _on_md_button(self, _btn: Gtk.Button, kind: str) -> None:
         self.md_format(kind)
-        # 1.17.8 点击式持久化：不再 popdown，工具条保持弹出直到再点悬浮键
+        # 点击式持久化：点格式化按钮不收回工具条，焦点还给编辑器
         self.view.grab_focus()
 
     # ---- 格式化动作（win.md-format 参数来源，命令面板与工具条共用）

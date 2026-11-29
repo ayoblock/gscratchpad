@@ -63,34 +63,41 @@ class MdGuiTest:
         self.page = w.new_tab("md")
         b = self.page.buffer
 
-        # 悬浮键与工具条结构（1.17.7：左上角悬浮键 + 单行浅底弹框）
+        # 悬浮键与工具条结构（1.17.9：Toggle 键 + Overlay 内悬浮卡片）
         key = getattr(self.page, "_md_key", None)
-        self.out["md_key"] = isinstance(key, Gtk.MenuButton)
+        bar = getattr(self.page, "_md_bar", None)
+        top = getattr(self.page, "_md_top", None)
+        self.out["md_key"] = isinstance(key, Gtk.ToggleButton)
         self.out["md_key_top_left"] = (
-            key.get_halign() == Gtk.Align.START
-            and key.get_valign() == Gtk.Align.START
+            top is not None
+            and top.get_halign() == Gtk.Align.START
+            and top.get_valign() == Gtk.Align.START
         )
-        self.out["md_key_osd_no_flat"] = (
-            "osd" in key.get_css_classes() and "flat" not in key.get_css_classes()
+        self.out["md_key_visible_style"] = (
+            "md-key" in key.get_css_classes()
+            and "osd" not in key.get_css_classes()
         )
-        pop_child = key.get_popover().get_child()
-        self.out["popover_single_row"] = (
-            isinstance(pop_child, Gtk.Box)
-            and pop_child.get_orientation() == Gtk.Orientation.HORIZONTAL
+        self.out["bar_single_row"] = (
+            isinstance(bar, Gtk.Box)
+            and bar.get_orientation() == Gtk.Orientation.HORIZONTAL
         )
-        pop = key.get_popover()
-        self.out["popover_theme_default"] = "md-popover" not in pop.get_css_classes()
-        self.out["popover_position_right"] = (
-            key.get_direction() == Gtk.ArrowType.RIGHT
-        )
-        self.out["popover_click_persist"] = not pop.get_autohide()
+        self.out["bar_theme_colors"] = "md-bar" in bar.get_css_classes()
+        self.out["bar_hidden_initially"] = not bar.get_visible()
         try:
             n_buttons = sum(
-                isinstance(c, Gtk.Button) for c in list(pop_child.observe_children())
+                isinstance(c, Gtk.Button) for c in list(bar.observe_children())
             )
         except Exception:  # noqa: BLE001
             n_buttons = -1
         self.out["toolbar_buttons"] = n_buttons
+        # 点击式持久化链路：点键展开 → 点格式按钮保持 → 再点键收回
+        key.set_active(True)
+        self.out["bar_open_on_key"] = bar.get_visible()
+        fmt_btn = next(c for c in list(bar) if isinstance(c, Gtk.Button))
+        fmt_btn.emit("clicked")
+        self.out["bar_kept_after_format"] = bar.get_visible()
+        key.set_active(False)
+        self.out["bar_closed_on_key"] = not bar.get_visible()
 
         # 包裹：无选区 → 插入标记对并停在中间
         b.set_text("hello")

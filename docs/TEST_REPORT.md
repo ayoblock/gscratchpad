@@ -2360,3 +2360,49 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 - 桌面 1.17.7 → **1.17.8**；`dist/gscratchpad_1.17.8-1_all.deb`
   （pkexec 本机安装成功）。
 - Android 本轮无代码改动，维持 0.9.10/57。
+
+## 修订五十三（桌面 1.17.9）：工具条黑底根因修复 + 弃用 Popover 改悬浮卡片
+
+**日期**：2026-11-30　**范围**：桌面
+
+### 一、变更内容（用户反馈驱动）
+
+- 用户反馈：① 白天主题弹出**黑底框**；② 弹框要随主题；③ 美化紧凑。
+- **黑底根因（字符串级实锤）**：GTK4 内置主题含规则
+  `.osd popover.background > arrow/contents { background-color: rgba(38,38,38,0.7); color: #eeeeec; … }`
+  ——悬浮键挂着 `osd` 类，Popover 是它在控件树里的后代，整棵子树
+  命中该规则，弹框（连同内部按钮）被涂成黑底，与主题无关。
+  1.17.7 删自定义 CSS 的方向错了，污染源是 `osd` 类本身。
+- **Popover 高度分配异常（本轮核心发现）**：改用自绘 `md-key` 类 +
+  `md-toolbar-pop` 紧凑 CSS 后，弹框配色问题解决，但发现按钮被
+  **稳定拉伸到 42px 高**（时间序列探针 10 次采样恒为 42）。Pango
+  布局实测标签仅 8×14（9pt 正常）——是**弹出层分配高度拉伸子件**
+  （label alloc 8×40 实锤），非字体/换行问题；CSS min-height、
+  `set_size_request(-1,22)` 均压不回去。纯窗口矩阵同款 CSS 实测
+  24px 正常，问题仅弹框语境复现。
+- **弃用 Popover，改悬浮卡片**：悬浮键改 `Gtk.ToggleButton("Aa")`
+  （md-key 自绘深色圆钮），工具条卡片 `_md_bar` 直接作为 overlay
+  子件浮在编辑区左上角（键上卡片下，Vertical Box 锚定 START/START）。
+  开合 = key.toggled → bar.set_visible：点编辑器、点格式化按钮都不
+  收回，再点一次悬浮键才收回（点击式持久化语义不变，实现更简单）。
+- **随主题配色 + 紧凑**：卡片 md-bar 类用 `@popover_bg_color /
+  @popover_fg_color / @window_fg_color` 主题变量上色（明浅暗深天然
+  随主题）+ 圆角 10px + 阴影；按钮 font-size 9pt、padding 1px 7px、
+  size_request 高 22。
+- **实测尺寸**：按钮 22×26（Popover 语境下 42 高 → 卡片语境 26）、
+  卡片单行 557×28、整体 569×74 且完整在窗口内。
+- 顺带修复：`Gtk.Popover` 在 GTK 4.22.4 无 `modal` 属性（探针实证），
+  已知悉备用。
+
+### 二、测试证据
+
+- test_md_toolbar.py 断言重构：Toggle 键、卡片单行水平 Box、主题
+  变量类、初始收起、开合链路（点键展开 → 点格式按钮保持 → 再点键
+  收回）等 10 项，全过。
+- 全量回归 **243 例 OK**。
+
+### 三、版本与产物
+
+- 桌面 1.17.8 → **1.17.9**；`dist/gscratchpad_1.17.9-1_all.deb`
+  （pkexec 本机安装成功）。
+- Android 本轮无代码改动，维持 0.9.10/57。
