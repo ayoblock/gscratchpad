@@ -416,6 +416,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             label="Aa",
             tooltip_text="Markdown 工具栏开关（第二行常驻显示）",
         )
+        # md-toggle 类：CSS 统一为 34×34（与图标按钮一致）+ normal 字重
+        # （libadwaita 给所有 button 默认 bold，须显式覆盖）
+        self.md_toggle.set_css_classes(["md-toggle"])
         self.md_toggle.connect("toggled", self._on_md_toolbar_toggled)
 
         # 日间 / 夜间主题切换（持久化到 meta，重启后保持）

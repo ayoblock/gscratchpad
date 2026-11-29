@@ -29,9 +29,19 @@ window {
   background: @window_bg_color;
 }
 
-/* 第二行 Markdown 工具栏（1.18.3，标题栏「Aa」开关控制常驻显示）：
+/* 标题栏「Aa」开关：尺寸与其它标题栏图标按钮统一（34×34）、不加粗。
+   字重必须显式 normal——libadwaita 主题给所有 button 默认 bold（实测
+   strings 提取规则：`…, button { min-height: 24px; … font-weight: bold; }`） */
+button.md-toggle {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  font-weight: normal;
+}
+
+/* 第二行 Markdown 工具栏（1.18.4，标题栏「Aa」开关控制常驻显示）：
    底色用 @window_bg_color 随编辑器明暗主题变化，下缘细分隔线；
-   按钮字号不设（继承系统默认，与标签栏字号一致）；行高放宽 */
+   字号继承系统默认（与标签栏一致），字重显式 normal（同上根因） */
 .md-row {
   background-color: @window_bg_color;
   color: @window_fg_color;
@@ -42,6 +52,7 @@ window {
   min-width: 0;
   padding: 3px 10px;
   margin: 0;
+  font-weight: normal;
 }
 .md-row button:hover {
   background-color: alpha(@window_fg_color, 0.08);

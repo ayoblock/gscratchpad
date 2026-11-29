@@ -2493,3 +2493,32 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 
 - 桌面 1.18.2 → **1.18.3**；`dist/gscratchpad_1.18.3-1_all.deb`
   （pkexec 本机安装成功）。Android 维持 0.9.10/57。
+
+## 修订五十七（桌面 1.18.4）：按钮尺寸统一 34×34 + 全部去粗体
+
+**日期**：2026-11-30　**范围**：桌面
+
+### 一、变更内容（用户反馈驱动）
+
+- 用户反馈：① 「Aa」开关与其它标题栏按钮大小不统一；② 开关与
+  工具栏文字都是粗体。
+- **粗体根因（字符串级实锤）**：libadwaita 主题把 `font-weight:
+  bold` 写进了**所有 button** 的基础规则（从 libadwaita-1.so.0 提取：
+  `notebook > header > tabs > arrow, …, button { min-height: 24px;
+  min-width: 16px; padding: 5px 10px; border-radius: 9px;
+  font-weight: bold; }`）。修复：`button.md-toggle` 与 `.md-row
+  button` 显式 `font-weight: normal`。
+- **尺寸统一**：实测其它标题栏按钮均为 34×34（图标按钮），"Aa"
+  文字按钮曾被文字撑到 53×34；加 `.md-toggle` 类，CSS 设
+  min-width/min-height 34px + padding 0，实测归一到 34×34。
+- 字号仍继承系统默认（Ubuntu Sans 11，与标签栏一致）。
+
+### 二、测试证据
+
+- GUI 冒烟全过；探针实测五个标题栏按钮全部 34×34。
+- 全量回归 **243 例 OK**。
+
+### 三、版本与产物
+
+- 桌面 1.18.3 → **1.18.4**；`dist/gscratchpad_1.18.4-1_all.deb`
+  （pkexec 本机安装成功）。Android 维持 0.9.10/57。
