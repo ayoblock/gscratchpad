@@ -63,16 +63,25 @@ class MdGuiTest:
         self.page = w.new_tab("md")
         b = self.page.buffer
 
-        # 悬浮键与工具条结构
+        # 悬浮键与工具条结构（1.17.7：左上角悬浮键 + 单行浅底弹框）
         key = getattr(self.page, "_md_key", None)
         self.out["md_key"] = isinstance(key, Gtk.MenuButton)
-        pop = key.get_popover().get_child()
-        rows = [c for c in getattr(pop, "observe_children", lambda: [])()]
+        self.out["md_key_top_left"] = (
+            key.get_halign() == Gtk.Align.START
+            and key.get_valign() == Gtk.Align.START
+        )
+        self.out["md_key_osd_no_flat"] = (
+            "osd" in key.get_css_classes() and "flat" not in key.get_css_classes()
+        )
+        pop_child = key.get_popover().get_child()
+        self.out["popover_single_row"] = (
+            isinstance(pop_child, Gtk.Box)
+            and pop_child.get_orientation() == Gtk.Orientation.HORIZONTAL
+        )
+        self.out["popover_light_class"] = "md-popover" in key.get_popover().get_css_classes()
         try:
             n_buttons = sum(
-                isinstance(r, Gtk.Box)
-                and sum(isinstance(c, Gtk.Button) for c in list(r))
-                for r in rows
+                isinstance(c, Gtk.Button) for c in list(pop_child.observe_children())
             )
         except Exception:  # noqa: BLE001
             n_buttons = -1

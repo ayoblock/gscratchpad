@@ -2291,3 +2291,38 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 
 - 桌面 1.17.5 → **1.17.6**；`dist/gscratchpad_1.17.6-1_all.deb`。
 - Android 本轮无代码改动，维持 0.9.10/57。
+
+## 修订五十一（桌面 1.17.7）：悬浮工具条移位左上角 + 单行浅底弹框
+
+**日期**：2026-11-30　**范围**：桌面
+
+### 一、变更内容（用户反馈驱动）
+
+- 用户实测 1.17.6 反馈两点：① 悬浮键「太淡」不可见；② 右下角位置
+  「没有实用性」，要求移到左上角；③ 弹框要求改为单行浅底。
+- **悬浮键移位 + 提亮**（editor._build_md_toolbar）：halign/valign 由
+  END/END 改 START/START（margin_top/start 6px），即编辑区**左上角**；
+  css 类去掉 `flat`（flat 与 osd 叠加把底色抹平导致「太淡」），保留
+  `osd`+`circular`——osd 深色半透明圆底真正显形。
+- **弹框单行浅底**：MD_ROWS 两行布局扁平化为 MD_BUTTONS 单行
+  （14 按钮一列排开）；Popover 加 `md-popover` css 类，`application.py`
+  的 _APP_CSS 新增 `.md-popover > contents/arrow` 强制浅底深字
+  （rgb(251,251,249) 底 + rgb(46,52,54) 字），**不随暗色主题变深**，
+  按钮文字颜色同步固定，保证任意主题下可读。
+
+### 二、测试证据
+
+- `tests/test_md_toolbar.py` 断言更新并新增：`md_key_top_left`、
+  `md_key_osd_no_flat`、`popover_single_row`（水平 Box）、
+  `popover_light_class`，全部通过；14 按钮计数不变。
+- 全量回归 **243 例 OK**。
+- 备注：本轮之前用户报「工具条未出现」，三层排查（已装 deb 代码 /
+  真实运行探针源码版与安装版）证明代码与渲染正常，根因判定为升级前
+  旧实例未重启（单实例应用点图标只唤起旧窗口）；本轮变更针对其
+  后续反馈的观感与位置问题。
+
+### 三、版本与产物
+
+- 桌面 1.17.6 → **1.17.7**；`dist/gscratchpad_1.17.7-1_all.deb`
+  （pkexec 本机安装成功）。
+- Android 本轮无代码改动，维持 0.9.10/57。

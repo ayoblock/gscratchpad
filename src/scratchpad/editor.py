@@ -163,8 +163,9 @@ class EditorPage(Gtk.Box):
         # False，不显式打开时宽度会退到最小内容宽，整个编辑器只剩几十像素。
         self.source_scroller.set_hexpand(True)
 
-        # ---- Markdown 格式化悬浮条（悬浮键式，2026-11-29 修订四十二）：
-        # 源码滚动区外套 Overlay，右下角悬浮键点击弹出工具条 Popover。
+        # ---- Markdown 格式化悬浮条（悬浮键式，2026-11-29 修订四十二；
+        # 1.17.7 按反馈移到左上角、弹框改单行浅底）：源码滚动区外套
+        # Overlay，左上角悬浮键点击弹出工具条 Popover。
         # 悬浮键锚定在编辑区角落固定位置、不跟随选区（与 Android R52-R55
         # 悬浮工具条语义对齐），因此无需 TextIter→窗口坐标换算。
         self._src_overlay = Gtk.Overlay()
@@ -1168,14 +1169,14 @@ class EditorPage(Gtk.Box):
 
     # ------------------------------------------------------------------ Markdown 格式化悬浮条
 
-    # 工具条按钮布局（两行）与提示文案。动作语义与 Android R52-R55 悬浮
+    # 工具条按钮（单行）与提示文案。动作语义与 Android R52-R55 悬浮
     # 工具条对齐：包裹类可自动识别已包裹选区（去壳/邻接标记去壳），行
     # 前缀类逐行切换。
-    MD_ROWS: tuple[tuple[tuple[str, str], ...], ...] = (
-        (("B", "bold"), ("I", "italic"), ("S", "strike"), ("高亮", "highlight"),
-         ("行内码", "inline-code"), ("H1", "h1"), ("H2", "h2"), ("H3", "h3")),
-        (("• 列表", "bullet"), ("1. 列表", "number"), ("☐ 待办", "todo"),
-         ("❝ 引用", "quote"), ("🔗 链接", "link"), ("代码块", "code-block")),
+    MD_BUTTONS: tuple[tuple[str, str], ...] = (
+        ("B", "bold"), ("I", "italic"), ("S", "strike"), ("高亮", "highlight"),
+        ("行内码", "inline-code"), ("H1", "h1"), ("H2", "h2"), ("H3", "h3"),
+        ("• 列表", "bullet"), ("1. 列表", "number"), ("☐ 待办", "todo"),
+        ("❝ 引用", "quote"), ("🔗 链接", "link"), ("代码块", "code-block"),
     )
     MD_LABELS: dict[str, str] = {
         "bold": "加粗 **…**",
@@ -1195,30 +1196,33 @@ class EditorPage(Gtk.Box):
     }
 
     def _build_md_toolbar(self) -> Gtk.MenuButton:
-        """编辑区右下角悬浮键：点击弹出两行格式化按钮的 Popover。"""
-        rows = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=6,
-            margin_top=6, margin_bottom=6, margin_start=6, margin_end=6,
+        """编辑区左上角悬浮键：点击弹出单行浅底格式化工具条。
+
+        1.17.7 按用户反馈调整：键从右下角移到左上角、去掉 flat 让 osd
+        底色真正显形（不再「太淡」）；弹框由两行改单行、强制浅底深字
+        （CSS 见 application._APP_CSS 的 .md-popover，不随暗色主题变深）。
+        """
+        row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=2,
+            margin_top=4, margin_bottom=4, margin_start=6, margin_end=6,
         )
-        for row_spec in self.MD_ROWS:
-            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-            for label, kind in row_spec:
-                btn = Gtk.Button(label=label)
-                btn.set_css_classes(["flat"])
-                btn.set_tooltip_text(self.MD_LABELS.get(kind, kind))
-                btn.connect("clicked", self._on_md_button, kind)
-                box.append(btn)
-            rows.append(box)
+        for label, kind in self.MD_BUTTONS:
+            btn = Gtk.Button(label=label)
+            btn.set_css_classes(["flat"])
+            btn.set_tooltip_text(self.MD_LABELS.get(kind, kind))
+            btn.connect("clicked", self._on_md_button, kind)
+            row.append(btn)
         popover = Gtk.Popover()
-        popover.set_child(rows)
+        popover.set_child(row)
+        popover.set_css_classes(["md-popover"])
         key = Gtk.MenuButton(popover=popover)
         key.set_child(Gtk.Label(label="Aa"))
-        key.set_css_classes(["flat", "osd", "circular"])
-        key.set_halign(Gtk.Align.END)
-        key.set_valign(Gtk.Align.END)
-        key.set_margin_bottom(8)
-        key.set_margin_end(8)
+        key.set_css_classes(["osd", "circular"])
+        key.set_halign(Gtk.Align.START)
+        key.set_valign(Gtk.Align.START)
+        key.set_margin_top(6)
+        key.set_margin_start(6)
         key.set_tooltip_text("Markdown 格式化工具条")
         return key
 
