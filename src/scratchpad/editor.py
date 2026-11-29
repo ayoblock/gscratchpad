@@ -163,16 +163,9 @@ class EditorPage(Gtk.Box):
         # False，不显式打开时宽度会退到最小内容宽，整个编辑器只剩几十像素。
         self.source_scroller.set_hexpand(True)
 
-        # ---- Markdown 格式化悬浮条（悬浮键式，2026-11-29 修订四十二；
-        # 1.17.7 移到左上角、弹框单行；1.17.8 键右侧弹出 + 点击式开合）：
-        # 源码滚动区外套 Overlay，左上角悬浮键点击弹出工具条 Popover。
-        # 悬浮键锚定在编辑区角落固定位置、不跟随选区（与 Android R52-R55
-        # 悬浮工具条语义对齐），因此无需 TextIter→窗口坐标换算。
-        self._src_overlay = Gtk.Overlay()
-        self._src_overlay.set_child(self.source_scroller)
-        self._src_overlay.set_hexpand(True)
-        self._md_key = self._build_md_toolbar()
-        self._src_overlay.add_overlay(self._md_top)
+        # ---- Markdown 格式化入口（1.18.1）：编辑区悬浮条已移除，入口
+        # 改到标题栏（主题与同步之间的按钮，弹出灰底单行工具条，
+        # 实现在 window.py），格式化逻辑 md_format 保持在本类。
 
         # ---- 写作模式：把滚动区收窄并在编辑区居中（宽度按百分比可调）
         # 用「Box（撑满）+ 两侧 hexpand 空白 + 固定宽度子滚动区」实现居中，
@@ -212,7 +205,7 @@ class EditorPage(Gtk.Box):
         self._write_pad_left.set_visible(False)
         self._write_pad_right.set_visible(False)
         self.source_box.append(self._write_pad_left)
-        self.source_box.append(self._src_overlay)
+        self.source_box.append(self.source_scroller)
         self.source_box.append(self._write_pad_right)
         self.source_box.connect("notify::width", self._on_source_width_changed)
         self.connect("map", self._on_page_mapped)
@@ -1194,61 +1187,6 @@ class EditorPage(Gtk.Box):
         "link": "链接 [文本](地址)",
         "code-block": "围栏代码块",
     }
-
-    def _build_md_toolbar(self) -> Gtk.ToggleButton:
-        """编辑区左上角科技风玻璃工具条：悬浮键内嵌、单行、点击展开。
-
-        演进史：1.17.7 MenuButton+Popover；1.17.8 右侧弹出 + autohide；
-        1.17.9 弃用 Popover 改悬浮卡片（黑底=osd 串染根因修复 + 弹出层
-        高度分配异常）。
-        1.18.0 三轮（用户反馈驱动）：
-        - 键内嵌进工具条左端——收起时整条只剩「Aa」小玻璃片、展开时
-          「Aa + 14 按钮」仍是一行，不再「占两行」；
-        - 按键不再是灰底：玻璃底 + 科技蓝描边，选中态亮蓝；
-        - 科技风：深色玻璃底 + 蓝色描边光晕（md-bar/md-key CSS，见
-          application._APP_CSS），明暗主题下均为刻意深色玻璃观感。
-        开合语义不变：点 Aa 展开/收起，点编辑器与格式化按钮不收回。
-        """
-        bar = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=1,
-            halign=Gtk.Align.START,
-            valign=Gtk.Align.START,
-            margin_top=6,
-            margin_start=6,
-        )
-        key = Gtk.ToggleButton(label="Aa")
-        key.set_css_classes(["md-key"])
-        key.set_size_request(-1, 22)
-        key.set_tooltip_text("Markdown 格式化工具条")
-        bar.append(key)
-
-        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
-        for label, kind in self.MD_BUTTONS:
-            btn = Gtk.Button(label=label)
-            btn.set_css_classes(["flat"])
-            btn.set_tooltip_text(self.MD_LABELS.get(kind, kind))
-            btn.connect("clicked", self._on_md_button, kind)
-            btn.set_size_request(-1, 22)
-            btns.append(btn)
-        btns.set_visible(False)  # 收起态：整条只剩 Aa 玻璃片
-        bar.append(btns)
-        key.connect("toggled", self._on_md_key_toggled)
-
-        bar.set_css_classes(["md-bar"])
-        self._md_top = bar
-        self._md_bar = bar
-        self._md_btns = btns
-        return key
-
-    def _on_md_key_toggled(self, key: Gtk.ToggleButton) -> None:
-        # 点击式持久化：开合只由悬浮键控制（按钮组显隐，键本身始终在条上）
-        self._md_btns.set_visible(key.get_active())
-
-    def _on_md_button(self, _btn: Gtk.Button, kind: str) -> None:
-        self.md_format(kind)
-        # 点击式持久化：点格式化按钮不收回工具条，焦点还给编辑器
-        self.view.grab_focus()
 
     # ---- 格式化动作（win.md-format 参数来源，命令面板与工具条共用）
 

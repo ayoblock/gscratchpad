@@ -171,6 +171,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._build_actions()
         self._init_snippets()
         self._apply_color_scheme(self.store.get_meta("color_scheme", "default"), persist=False)
+        # Markdown 第二行工具栏开关状态（默认关闭；set_active 触发
+        # toggled 回调完成显隐与回写）
+        self.md_toggle.set_active(
+            self.store.get_meta("md_toolbar_visible", "0") == "1"
+        )
         self._restore_geometry()
 
         # 云调度定时器：启动延迟 / 同步周期 / 备份周期（回调内部检查开关与配置）
@@ -403,14 +408,42 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         )
         header.pack_end(self.sync_button)
 
+        # Markdown 工具栏开关（1.18.2，用户指定排在「主题」左侧）：
+        # pack_end 后 packed 的更靠左，故在本按钮之后 pack 主题按钮——
+        # 视觉顺序「本开关 | 主题 | 同步 | …」。默认关闭，打开后第二行
+        # 工具栏常驻显示（不自动收回），状态持久化到 meta。
+        self.md_toggle = Gtk.ToggleButton(
+            icon_name="format-text-bold-symbolic",
+            tooltip_text="Markdown 工具栏开关（第二行常驻显示）",
+        )
+        self.md_toggle.connect("toggled", self._on_md_toolbar_toggled)
+
         # 日间 / 夜间主题切换（持久化到 meta，重启后保持）
         self.theme_button = Gtk.Button(
             icon_name="weather-clear-night-symbolic", tooltip_text="切换到夜间主题"
         )
         self.theme_button.connect("clicked", lambda *_: self.toggle_theme())
         header.pack_end(self.theme_button)
+        header.pack_end(self.md_toggle)
 
         root.append(header)
+
+        # 第二行工具栏（1.18.2）：Markdown 格式化 14 按钮常驻一行，置于
+        # 标题栏正下方；默认隐藏，由标题栏开关控制。底色用主题变量
+        # （.md-row 见 application._APP_CSS），随编辑器明暗主题变化。
+        self.md_row = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=1,
+            css_classes=["md-row"],
+        )
+        for label, kind in EditorPage.MD_BUTTONS:
+            btn = Gtk.Button(label=label)
+            btn.set_css_classes(["flat"])
+            btn.set_tooltip_text(EditorPage.MD_LABELS.get(kind, kind))
+            btn.connect("clicked", self._on_md_toolbar_button, kind)
+            self.md_row.append(btn)
+        self.md_row.set_visible(False)  # 默认关闭
+        root.append(self.md_row)
 
         # 标签栏
         self.tabview = Adw.TabView()
@@ -1447,6 +1480,19 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             self.store.set_meta("color_scheme", key, wait=True)
         if getattr(self, "theme_button", None) is not None:
             self._update_theme_button()
+
+    def _on_md_toolbar_toggled(self, btn: Gtk.ToggleButton) -> None:
+        """标题栏开关 → 第二行工具栏显隐；状态持久化（重启沿用）。"""
+        active = btn.get_active()
+        self.md_row.set_visible(active)
+        self.store.set_meta("md_toolbar_visible", "1" if active else "0", wait=True)
+
+    def _on_md_toolbar_button(self, _btn: Gtk.Button, kind: str) -> None:
+        # 对当前页执行格式化，焦点还给编辑器（保住选区、连续操作体验）
+        page = self._current_page()
+        if page is not None:
+            page.md_format(kind)
+            page.view.grab_focus()
 
     def _update_theme_button(self) -> None:
         dark = Adw.StyleManager.get_default().get_dark()

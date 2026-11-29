@@ -1,7 +1,7 @@
-"""Markdown 悬浮工具条 + 标签右键菜单 GUI 冒烟测试（修订四十二）。
+"""Markdown 第二行工具栏 + 标签右键菜单 GUI 冒烟测试。
 
 覆盖：
-- 悬浮键（MenuButton）存在于编辑区 Overlay，工具条按钮数正确
+- 标题栏 Toggle 开关（主题左侧、默认关闭）+ 第二行常驻工具栏
 - md_format 包裹类：包裹 / 选区去壳 / 邻接标记去壳
 - md_format 标题类：加 → 同级去 → 异级换
 - md_format 行前缀类：无序 / 有序编号 / 待办 / 引用
@@ -63,42 +63,44 @@ class MdGuiTest:
         self.page = w.new_tab("md")
         b = self.page.buffer
 
-        # 悬浮键与工具条结构（1.18.0：键内嵌单行科技风玻璃条）
-        key = getattr(self.page, "_md_key", None)
-        bar = getattr(self.page, "_md_bar", None)
-        btns = getattr(self.page, "_md_btns", None)
-        top = getattr(self.page, "_md_top", None)
-        self.out["md_key"] = isinstance(key, Gtk.ToggleButton)
-        self.out["md_key_top_left"] = (
-            top is not None
-            and top.get_halign() == Gtk.Align.START
-            and top.get_valign() == Gtk.Align.START
+        # 标题栏开关（1.18.2：ToggleButton 排在「主题」左侧，默认关闭）
+        w = self.w()
+        md_btn = getattr(w, "md_toggle", None)
+        self.out["header_md_toggle"] = isinstance(md_btn, Gtk.ToggleButton)
+        self.out["toggle_default_off"] = not md_btn.get_active()
+        self.out["no_editor_float_key"] = not hasattr(self.page, "_md_key")
+        self.out["no_header_popover"] = not hasattr(w, "md_button")
+        # 第二行工具栏：水平单行 Box、默认隐藏、md-row 主题变量类
+        row = getattr(w, "md_row", None)
+        self.out["row_single_box"] = (
+            isinstance(row, Gtk.Box)
+            and row.get_orientation() == Gtk.Orientation.HORIZONTAL
         )
-        self.out["key_in_bar_single_row"] = (
-            isinstance(bar, Gtk.Box)
-            and bar.get_orientation() == Gtk.Orientation.HORIZONTAL
-            and list(bar)[0] is key
-            and list(bar)[1] is btns
-        )
-        self.out["tech_glass_style"] = (
-            "md-bar" in bar.get_css_classes() and "md-key" in key.get_css_classes()
-        )
-        self.out["btns_hidden_initially"] = not btns.get_visible()
+        self.out["row_hidden_initially"] = not row.get_visible()
+        self.out["row_theme_class"] = "md-row" in row.get_css_classes()
         try:
             n_buttons = sum(
-                isinstance(c, Gtk.Button) for c in list(btns.observe_children())
+                isinstance(c, Gtk.Button) for c in list(row.observe_children())
             )
         except Exception:  # noqa: BLE001
             n_buttons = -1
         self.out["toolbar_buttons"] = n_buttons
-        # 点击式持久化链路：点键展开 → 点格式按钮保持 → 再点键收回
-        key.set_active(True)
-        self.out["bar_open_on_key"] = btns.get_visible()
-        fmt_btn = next(c for c in list(btns) if isinstance(c, Gtk.Button))
+        # 开关链路：打开 → 常驻显示 → 点格式按钮不收回 → 关闭收回
+        md_btn.set_active(True)
+        self.out["row_shown_on_toggle"] = row.get_visible()
+        self.out["persist_on"] = w.store.get_meta("md_toolbar_visible") == "1"
+        # 功能链路：点工具栏加粗按钮 → 当前页插入 ** 标记；工具栏保持显示
+        b.set_text("hi")
+        b.place_cursor(b.get_iter_at_offset(2))
+        fmt_btn = next(c for c in list(row) if isinstance(c, Gtk.Button))
         fmt_btn.emit("clicked")
-        self.out["bar_kept_after_format"] = btns.get_visible()
-        key.set_active(False)
-        self.out["bar_closed_on_key"] = not btns.get_visible()
+        self.out["row_button_formats"] = b.get_text(
+            b.get_start_iter(), b.get_end_iter(), False
+        )
+        self.out["row_kept_after_format"] = row.get_visible()
+        md_btn.set_active(False)
+        self.out["row_hidden_on_untoggle"] = not row.get_visible()
+        self.out["persist_off"] = w.store.get_meta("md_toolbar_visible") == "0"
 
         # 包裹：无选区 → 插入标记对并停在中间
         b.set_text("hello")
@@ -189,7 +191,18 @@ class MdGuiTest:
             w._act_tab_copy_dir.get_enabled() and w._act_tab_copy_full.get_enabled()
         )
 
-        self.at(0.3, self.finish)
+        self.at(0.3, self.s1_position)
+        self.at(0.9, self.finish)
+
+    def s1_position(self) -> None:
+        """布局稳定后再测标题栏按钮顺序（过早测坐标全为 0）。"""
+        w = self.w()
+        header = w.md_toggle.get_parent()
+        _okm, rm = Gtk.Widget.compute_bounds(w.md_toggle, header)
+        _okt, rt = Gtk.Widget.compute_bounds(w.theme_button, header)
+        _oks, rs = Gtk.Widget.compute_bounds(w.sync_button, header)
+        # 位置：md 开关 x < 主题 x < 同步 x（排在「主题」左侧）
+        self.out["toggle_left_of_theme"] = rm.origin.x < rt.origin.x < rs.origin.x
 
 
 if __name__ == "__main__":

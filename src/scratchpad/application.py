@@ -29,63 +29,23 @@ window {
   background: @window_bg_color;
 }
 
-/* Markdown 悬浮键：自绘 osd 观感。不能用 osd 类——GTK4 内置主题的
-   `.osd popover.background > contents` 规则会把按键子树里的弹框涂成
-   黑底（白天主题黑框的根因，1.17.9） */
-.md-key {
-  color: #eeeeec;
-  background-image: none;
-  background-color: rgba(38, 38, 38, 0.75);
-  background-clip: padding-box;
+/* 第二行 Markdown 工具栏（1.18.2，标题栏开关控制常驻显示）：
+   底色用 @window_bg_color 随编辑器明暗主题变化，下缘细分隔线；
+   按钮 9pt 紧凑、悬停用主题前景淡色反馈 */
+.md-row {
+  background-color: @window_bg_color;
+  color: @window_fg_color;
+  border-bottom: 1px solid alpha(@window_fg_color, 0.12);
+  padding: 2px 8px;
 }
-.md-key:hover, .md-key:active, .md-key:checked {
-  background-color: rgba(12, 12, 12, 0.85);
-}
-
-/* Markdown 工具条：科技风玻璃条（1.18.0）。非弹出层，直接浮在
-   overlay 里；明暗主题下均为刻意深色玻璃 + 科技蓝描边观感 */
-.md-bar {
-  background-color: rgba(15, 18, 28, 0.85);
-  border: 1px solid rgba(110, 170, 255, 0.4);
-  border-radius: 12px;
-  box-shadow: 0 2px 10px alpha(black, 0.35), 0 0 8px rgba(90, 150, 255, 0.25);
-  padding: 2px;
-}
-.md-bar button {
+.md-row button {
   font-size: 9pt;
   min-width: 0;
   padding: 1px 7px;
   margin: 0;
-  color: #dfe7f3;
-  background-image: none;
-  background-color: transparent;
-  border-radius: 8px;
 }
-.md-bar button:hover {
-  background-color: rgba(90, 150, 255, 0.28);
-  color: #ffffff;
-}
-.md-key {
-  font-size: 9pt;
-  min-width: 0;
-  min-height: 0;
-  padding: 1px 8px;
-  margin: 0;
-  color: #dfe7f3;
-  background-image: none;
-  background-color: rgba(90, 150, 255, 0.16);
-  border: 1px solid rgba(110, 170, 255, 0.45);
-  border-radius: 8px;
-  box-shadow: none;
-}
-.md-key:hover {
-  background-color: rgba(90, 150, 255, 0.3);
-  color: #ffffff;
-}
-.md-key:checked {
-  background-color: rgba(90, 150, 255, 0.42);
-  color: #ffffff;
-  box-shadow: 0 0 6px rgba(90, 150, 255, 0.45);
+.md-row button:hover {
+  background-color: alpha(@window_fg_color, 0.08);
 }
 
 /* 悬浮侧边栏：圆角卡片 + 阴影，浮在正文之上，开关时不改变编辑区宽度 */
