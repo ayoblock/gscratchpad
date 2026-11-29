@@ -78,7 +78,12 @@ class MdGuiTest:
             isinstance(pop_child, Gtk.Box)
             and pop_child.get_orientation() == Gtk.Orientation.HORIZONTAL
         )
-        self.out["popover_light_class"] = "md-popover" in key.get_popover().get_css_classes()
+        pop = key.get_popover()
+        self.out["popover_theme_default"] = "md-popover" not in pop.get_css_classes()
+        self.out["popover_position_right"] = (
+            key.get_direction() == Gtk.ArrowType.RIGHT
+        )
+        self.out["popover_click_persist"] = not pop.get_autohide()
         try:
             n_buttons = sum(
                 isinstance(c, Gtk.Button) for c in list(pop_child.observe_children())

@@ -164,8 +164,8 @@ class EditorPage(Gtk.Box):
         self.source_scroller.set_hexpand(True)
 
         # ---- Markdown 格式化悬浮条（悬浮键式，2026-11-29 修订四十二；
-        # 1.17.7 按反馈移到左上角、弹框改单行浅底）：源码滚动区外套
-        # Overlay，左上角悬浮键点击弹出工具条 Popover。
+        # 1.17.7 移到左上角、弹框单行；1.17.8 键右侧弹出 + 点击式开合）：
+        # 源码滚动区外套 Overlay，左上角悬浮键点击弹出工具条 Popover。
         # 悬浮键锚定在编辑区角落固定位置、不跟随选区（与 Android R52-R55
         # 悬浮工具条语义对齐），因此无需 TextIter→窗口坐标换算。
         self._src_overlay = Gtk.Overlay()
@@ -1196,11 +1196,16 @@ class EditorPage(Gtk.Box):
     }
 
     def _build_md_toolbar(self) -> Gtk.MenuButton:
-        """编辑区左上角悬浮键：点击弹出单行浅底格式化工具条。
+        """编辑区左上角悬浮键：点击式开合、键右侧弹出的单行工具条。
 
         1.17.7 按用户反馈调整：键从右下角移到左上角、去掉 flat 让 osd
-        底色真正显形（不再「太淡」）；弹框由两行改单行、强制浅底深字
-        （CSS 见 application._APP_CSS 的 .md-popover，不随暗色主题变深）。
+        底色真正显形（不再「太淡」）；弹框由两行改单行。
+        1.17.8 再按反馈调整：① 弹框样式回归主题默认（去掉 1.17.7 的
+        强制浅底 CSS，随明暗主题变化）；② 弹框从键的右侧弹出
+        （set_position(RIGHT)，GTK 自动约束在窗口内不越界）；
+        ③ 点击式持久化——autohide=False（GTK 4.22 无 modal 属性），
+        点编辑器、点格式化按钮都不收回，只有再点一次悬浮键才收回
+        （_on_md_button 不再 popdown）。
         """
         row = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
@@ -1215,8 +1220,13 @@ class EditorPage(Gtk.Box):
             row.append(btn)
         popover = Gtk.Popover()
         popover.set_child(row)
-        popover.set_css_classes(["md-popover"])
+        # 点击式持久化：点击外部/编辑器不自动收回，由悬浮键再点一次关闭
+        # （GTK 4.22 已移除 Popover 的 modal 属性，autohide=False 即足够）
+        popover.set_autohide(False)
         key = Gtk.MenuButton(popover=popover)
+        # MenuButton 由自身 direction 决定弹框方向：RIGHT = 从键的右侧
+        # 弹出（GTK 会自动约束保证弹框完整落在窗口内）
+        key.set_direction(Gtk.ArrowType.RIGHT)
         key.set_child(Gtk.Label(label="Aa"))
         key.set_css_classes(["osd", "circular"])
         key.set_halign(Gtk.Align.START)
@@ -1228,8 +1238,7 @@ class EditorPage(Gtk.Box):
 
     def _on_md_button(self, _btn: Gtk.Button, kind: str) -> None:
         self.md_format(kind)
-        self._md_key.get_popover().popdown()
-        # 焦点还给编辑器：保住选区、保持连续操作（加粗→斜体）体验
+        # 1.17.8 点击式持久化：不再 popdown，工具条保持弹出直到再点悬浮键
         self.view.grab_focus()
 
     # ---- 格式化动作（win.md-format 参数来源，命令面板与工具条共用）

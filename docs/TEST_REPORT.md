@@ -2326,3 +2326,37 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 - 桌面 1.17.6 → **1.17.7**；`dist/gscratchpad_1.17.7-1_all.deb`
   （pkexec 本机安装成功）。
 - Android 本轮无代码改动，维持 0.9.10/57。
+
+## 修订五十二（桌面 1.17.8）：悬浮工具条交互二轮调整
+
+**日期**：2026-11-30　**范围**：桌面
+
+### 一、变更内容（用户反馈驱动）
+
+- ① **弹框随主题**：删除 1.17.7 强制浅底 CSS（`.md-popover` 全套
+  规则移除，editor 侧不再挂该类），Popover 回归主题默认——明主题浅底、
+  暗主题深底。
+- ② **键右侧弹出且不出窗**：`set_position(RIGHT)` 被 MenuButton 接管
+  无效（实测 get_position 不回 RIGHT），改 `key.set_direction(RIGHT)`
+  ——GTK4 MenuButton 以自身 direction 决定弹框方向。真实窗口探针：
+  键 (6,100)，弹框 (91,125) 754×34，窗口宽 1000，弹框右缘 845 <
+  1000 完整在窗内（GTK 自动约束）。
+- ③ **点击式持久化**：`popover.set_autohide(False)`——点编辑器、
+  点格式化按钮不再自动收回（_on_md_button 去掉 popdown），只有再点
+  一次悬浮键才收回。GTK 4.22.4 已移除 `Gtk.Popover:modal` 属性
+  （探针实证无此属性/方法），autohide=False 即足够。
+- 探针实证完整链路：set_active(True) 打开 → 点格式按钮仍开
+  → set_active(False) 收回。
+
+### 二、测试证据
+
+- test_md_toolbar.py 断言更新：popover_theme_default（无强制浅底类）、
+  popover_position_right（direction=RIGHT）、popover_click_persist
+  （autohide=False）；24 项全过。
+- 全量回归 **243 例 OK**。
+
+### 三、版本与产物
+
+- 桌面 1.17.7 → **1.17.8**；`dist/gscratchpad_1.17.8-1_all.deb`
+  （pkexec 本机安装成功）。
+- Android 本轮无代码改动，维持 0.9.10/57。

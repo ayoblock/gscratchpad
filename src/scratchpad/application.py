@@ -29,15 +29,6 @@ window {
   background: @window_bg_color;
 }
 
-/* Markdown 悬浮工具条弹框：强制浅底深字（1.17.7，不随暗色主题变深） */
-.md-popover > contents, .md-popover > arrow {
-  background-color: rgb(251, 251, 249);
-  color: rgb(46, 52, 54);
-}
-.md-popover button {
-  color: rgb(46, 52, 54);
-}
-
 /* 悬浮侧边栏：圆角卡片 + 阴影，浮在正文之上，开关时不改变编辑区宽度 */
 .sidebar-float {
   background: @sidebar_bg_color;
