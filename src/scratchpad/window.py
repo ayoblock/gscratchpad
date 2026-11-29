@@ -413,7 +413,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         # 视觉顺序「本开关 | 主题 | 同步 | …」。默认关闭，打开后第二行
         # 工具栏常驻显示（不自动收回），状态持久化到 meta。
         self.md_toggle = Gtk.ToggleButton(
-            icon_name="format-text-bold-symbolic",
+            label="Aa",
             tooltip_text="Markdown 工具栏开关（第二行常驻显示）",
         )
         self.md_toggle.connect("toggled", self._on_md_toolbar_toggled)

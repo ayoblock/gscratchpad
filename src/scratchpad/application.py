@@ -29,19 +29,18 @@ window {
   background: @window_bg_color;
 }
 
-/* 第二行 Markdown 工具栏（1.18.2，标题栏开关控制常驻显示）：
+/* 第二行 Markdown 工具栏（1.18.3，标题栏「Aa」开关控制常驻显示）：
    底色用 @window_bg_color 随编辑器明暗主题变化，下缘细分隔线；
-   按钮 9pt 紧凑、悬停用主题前景淡色反馈 */
+   按钮字号不设（继承系统默认，与标签栏字号一致）；行高放宽 */
 .md-row {
   background-color: @window_bg_color;
   color: @window_fg_color;
   border-bottom: 1px solid alpha(@window_fg_color, 0.12);
-  padding: 2px 8px;
+  padding: 5px 8px;
 }
 .md-row button {
-  font-size: 9pt;
   min-width: 0;
-  padding: 1px 7px;
+  padding: 3px 10px;
   margin: 0;
 }
 .md-row button:hover {
