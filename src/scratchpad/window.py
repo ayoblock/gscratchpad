@@ -29,6 +29,7 @@ from .cloud import (  # noqa: E402
 )
 from .command_menu import Command, CommandMenu, CommandSection, format_accel  # noqa: E402
 from .editor import MODE_PREVIEW, MODE_SOURCE, MODE_SPLIT, EditorPage  # noqa: E402
+from .clipboard import set_clipboard_utf8  # noqa: E402
 
 # 设置宽度循环顺序：关闭 → 85% → 75% → 50% → 关闭（Ctrl+Shift+M）
 # （内部标识沿用 writing_* 命名与 meta key，避免偏好迁移；源码/预览两区同时生效）
@@ -86,6 +87,8 @@ SHORTCUTS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("<Control><Shift>M", "设置宽度：关闭 → 85% → 75% → 50% 循环"),
             ("<Control><Shift>T", "打字机模式：光标行固定于视口百分比处（开 / 关）"),
             ("<Control><Shift>I", "格式化排版（JSON / XML / HTML / Python / Bash）"),
+            ("<Control>B", "Markdown 加粗（编辑区右下角悬浮键可开工具条）"),
+            ("<Control>I", "Markdown 斜体"),
             ("", "列编辑：菜单「工具」（每行加前缀 / 后缀、行排序、去重）"),
             ("<Control><Shift>K", "按列提取（按分隔符或字符宽度只保留一列）"),
             ("<Control>K", "命令菜单（菜单 + 命令搜索）"),
@@ -414,6 +417,16 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.tabbar = Adw.TabBar(view=self.tabview, autohide=False)
         self.tabbar.set_css_classes(["scratchpad-tabbar"])
 
+        # ---- 标签页右键菜单（修订四十二）：Adw.TabView 的菜单模型完全由应用
+        # 提供（上游源码核实：默认 None 即无菜单），因此直接给出自定义菜单。
+        # setup-menu(page) 里按该页是否关联本机文件启用/禁用复制路径项。
+        self._tab_menu_page: Adw.TabPage | None = None
+        tab_menu = Gio.Menu()
+        tab_menu.append("复制目录路径", "win.tab-copy-dir")
+        tab_menu.append("复制完整路径（含文件名）", "win.tab-copy-full")
+        self.tabview.set_menu_model(tab_menu)
+        self.tabview.connect("setup-menu", self._on_tab_menu_setup)
+
         self.tabview.connect("close-page", self._on_close_page)
         self.tabview.connect("notify::selected-page", self._on_selected_page)
         self.tabview.connect("page-reordered", lambda *_: self._persist_order())
@@ -506,6 +519,20 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("重做", "win.redo", keywords="redo 重做"),
                     Command("查找…", "win.find", keywords="find search 搜索 查找"),
                     Command("查找与替换…", "win.replace", keywords="replace 替换"),
+                    Command("Markdown：加粗", "win.md-format", "bold", keywords="bold 加粗 md"),
+                    Command("Markdown：斜体", "win.md-format", "italic", keywords="italic 斜体 md"),
+                    Command("Markdown：删除线", "win.md-format", "strike", keywords="strike 删除线 md"),
+                    Command("Markdown：高亮", "win.md-format", "highlight", keywords="highlight 高亮 md"),
+                    Command("Markdown：行内代码", "win.md-format", "inline-code", keywords="code 行内代码 md"),
+                    Command("Markdown：一级标题", "win.md-format", "h1", keywords="h1 标题 heading"),
+                    Command("Markdown：二级标题", "win.md-format", "h2", keywords="h2 标题 heading"),
+                    Command("Markdown：三级标题", "win.md-format", "h3", keywords="h3 标题 heading"),
+                    Command("Markdown：无序列表", "win.md-format", "bullet", keywords="list 列表 ul md"),
+                    Command("Markdown：有序列表", "win.md-format", "number", keywords="list 列表 ol md"),
+                    Command("Markdown：待办列表", "win.md-format", "todo", keywords="todo 待办 checklist md"),
+                    Command("Markdown：引用", "win.md-format", "quote", keywords="quote 引用 md"),
+                    Command("Markdown：链接", "win.md-format", "link", keywords="link 链接 md"),
+                    Command("Markdown：代码块", "win.md-format", "code-block", keywords="code fence 代码块 md"),
                     Command("关闭标签", "win.close-tab", keywords="close 关闭"),
                     Command("永久删除当前文档…", "win.delete-doc", keywords="delete 删除"),
                     Command("下一个标签页", "win.next-tab", keywords="tab 标签 切换"),
@@ -738,6 +765,20 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("sort-lines", lambda *_: self.run_line_op("sort"))
         add("dedup-lines", lambda *_: self.run_line_op("dedup"))
         add("column-take", lambda *_: self.prompt_column_op())
+        # Markdown 格式化（修订四十二）：悬浮工具条与命令面板共用入口
+        add(
+            "md-format",
+            lambda _a, value: self._current_page() is not None
+            and self._current_page().md_format(value.get_string()),
+            GLib.VariantType.new("s"),
+        )
+        # 标签右键菜单（setup-menu 已按关联文件启用/禁用，此处兜底判空）
+        self._act_tab_copy_dir = add(
+            "tab-copy-dir", lambda *_: self._copy_tab_path(full=False)
+        )
+        self._act_tab_copy_full = add(
+            "tab-copy-full", lambda *_: self._copy_tab_path(full=True)
+        )
 
         mode_action = Gio.SimpleAction.new_stateful(
             "view-mode", GLib.VariantType.new("s"), GLib.Variant.new_string(MODE_SOURCE)
@@ -1120,6 +1161,35 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     def _on_page_request_toast(self, _page, text: str, _page_data) -> None:
         """编辑器工具的 toast 提示通道（如「已在选区内替换 N 处」）。"""
         self.toast_overlay.add_toast(Adw.Toast(title=text, timeout=4))
+
+    # ------------------------------------------------------------------ 标签页右键菜单（修订四十二）
+
+    def _on_tab_menu_setup(self, _view: Adw.TabView, page: Adw.TabPage | None) -> None:
+        """右键菜单打开时记录目标页，并按是否关联本机文件启用/禁用复制项。"""
+        self._tab_menu_page = page
+        if page is None:
+            self._act_tab_copy_dir.set_enabled(False)
+            self._act_tab_copy_full.set_enabled(False)
+            return
+        child = page.get_child()
+        linked = self.store.source_path_of(getattr(child, "doc_id", "") or "")
+        has = bool(linked)
+        self._act_tab_copy_dir.set_enabled(has)
+        self._act_tab_copy_full.set_enabled(has)
+
+    def _copy_tab_path(self, *, full: bool) -> None:
+        page = self._tab_menu_page
+        if page is None:
+            return
+        child = page.get_child()
+        linked = self.store.source_path_of(getattr(child, "doc_id", "") or "")
+        if not linked:
+            return
+        path = Path(linked)
+        text = str(path) if full else str(path.parent)
+        set_clipboard_utf8(text)
+        label = "完整路径" if full else "目录路径"
+        self.toast_overlay.add_toast(Adw.Toast(title=f"已复制{label}：{text}", timeout=4))
 
     def _on_page_edited(self, _page, page) -> None:
         self._cancel_timer(page.doc_id)

@@ -60,6 +60,7 @@ class EditorAssetTest {
         listOf(
             "NativeEditor.selection",
             "NativeEditor.setSelection",
+            "NativeEditor.restoreCursor",
             "NativeEditor.undo",
             "NativeEditor.redo",
             "NativeEditor.toolbarAct",
@@ -68,6 +69,19 @@ class EditorAssetTest {
             "NativeEditor.pasteSelection",
             "NativeEditor.selfCheckEdit",
         ).forEach { assertTrue("缺少桥方法 $it", html.contains(it)) }
+    }
+
+    @Test
+    fun 光标记忆与浮栏美化已入包() {
+        val html = assetHtml()
+        // R56：restoreCursor 须钳制越界偏移并恢复滚动偏移
+        assertTrue("restoreCursor 缺少越界钳制", html.contains("Math.min"))
+        assertTrue("restoreCursor 缺少滚动恢复", html.contains("scrollDOM.scrollTop"))
+        // selectionInfo 须回传滚动偏移供宿主归档
+        assertTrue("selectionInfo 未回传 scroll", html.contains("scrollTop"))
+        // R56：浮栏美化——隐藏滚动条 + 按压动效 + 撤销/重做点亮
+        assertTrue("编辑栏未隐藏滚动条", html.contains("::-webkit-scrollbar"))
+        assertTrue("缺少按压动效", html.contains("transform:scale") || html.contains("transform: scale"))
     }
 
     @Test

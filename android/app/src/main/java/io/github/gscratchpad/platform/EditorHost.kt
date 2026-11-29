@@ -107,6 +107,7 @@ class EditorHost(private val webView: WebView) {
     private var pendingTheme: Boolean? = null
     private var pendingTitle: String? = null
     private var pendingDocs: String? = null
+    private var pendingCursor: String? = null
     private var pendingRead = false
     private var suppressChanges = false
     private var lastOpenMs: Long? = null
@@ -149,6 +150,8 @@ class EditorHost(private val webView: WebView) {
                         pendingTitle?.let { setTitle(it) }
                         pendingDocs?.let { setDocs(it) }
                         pendingDoc?.let { setDocument(it) }
+                        // R56：光标/阅读位置恢复必须排在 setDoc 之后（JS 队列保序）
+                        pendingCursor?.let { restoreCursor(it) }
                         this@EditorHost.onReady()
                     }
                 }
@@ -244,6 +247,21 @@ class EditorHost(private val webView: WebView) {
         val quoted = JSONObject.quote(text)
         webView.evaluateJavascript("window.NativeEditor.setDoc($quoted)") { _ ->
             webView.postDelayed({ suppressChanges = false }, 400)
+        }
+    }
+
+    /**
+     * R56：跨重启恢复阅读/编辑位置。json 为 {"a":anchor,"h":head,"s":scrollTop}。
+     * 页面未就绪时暂存，onReady 里排在 setDocument 之后按序执行（evaluateJavascript 保序）。
+     */
+    fun restoreCursor(json: String) {
+        if (!pageReady) {
+            pendingCursor = json
+            return
+        }
+        pendingCursor = null
+        webView.evaluateJavascript("window.NativeEditor.restoreCursor($json)") { r ->
+            android.util.Log.d("Gscratchpad", "editor cursor restore=$json result=$r")
         }
     }
 

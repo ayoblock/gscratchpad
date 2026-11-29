@@ -26,6 +26,8 @@ ACCELS: dict[str, list[str]] = {
     "win.command-menu": ["<Control>K"],
     "win.manage-snippets": ["<Control><Shift>E"],
     "win.column-take": ["<Control><Shift>K"],
+    "win.md-format::bold": ["<Control>B"],
+    "win.md-format::italic": ["<Control>I"],
     "app.quit": ["<Control>Q"],
 }
 for _i in range(1, 10):
@@ -52,6 +54,8 @@ LABELS: dict[str, str] = {
     "win.command-menu": "命令菜单",
     "win.manage-snippets": "管理片段",
     "win.column-take": "按列提取",
+    "win.md-format::bold": "Markdown 加粗",
+    "win.md-format::italic": "Markdown 斜体",
     "app.quit": "退出",
 }
 

@@ -2228,3 +2228,66 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 - 纯 CSS 视觉改造：`#toolbar` 四周 8px 留白悬浮、16px 圆角、`backdrop-filter: blur(16px) saturate(1.4)` 毛玻璃 + 高光描边 + 投影；`#selbar` 同步毛玻璃化；旧内核 `@supports not` 退化为 96% 不透明底。
 - 验证：237 单测 / 0 失败、门禁全绿；真机自检 20 项全 true；截图实证浮栏质感（键盘顶起随视口上移）；真实 tap 撤销按钮 → 正文 hello→空白。
 - 产物 `android/dist/scratchpad-{arm64-v8a,x86_64}-release-0.9.8.apk`，upload key 签名。桌面版本不变。
+
+
+## 修订四十八（Android 0.9.9 / 56）：浮栏美化续 + 跨重启光标/阅读位置记忆
+
+- 浮栏美化：按压动效（scale+主题蓝过渡）、撤销/重做可用时蓝色加粗点亮、渐隐分隔线、滚动条隐藏、内侧高光。
+- 光标记忆：selectionInfo 回传 anchor/head/scroll；`NativeEditor.restoreCursor`（对象形态、越界钳制、恢复滚动）；宿主 pending 队列保序于 setDoc；`editor-cursor` prefs 按 docId 防抖归档（切换/关闭前 flush，>400 条淘汰最旧 50）。
+- 过程缺陷（真机端到端暴露）：首版 JS 签名 `(a,h,s)` 与宿主整包对象传参不匹配，`Number(对象)=NaN` 钳成 0 → 改对象形态兼容；自检同步改对象形态。
+- 验证：238 单测 / 0 失败、门禁全绿；真机自检 22 项全 true；跨重启实证 restore={"a":5,"h":5} → anchor:5 column:6；截图实证按钮点亮态。
+- 产物 `android/dist/scratchpad-{arm64-v8a,x86_64}-release-0.9.9.apk`。桌面版本不变。
+
+
+## 修订四十九（Android 0.9.10 / 57）：光标恢复改为以光标行为锚
+
+- 用户实测反馈：重开后光标行被顶部遮盖、需手动寻找。根因：R56 恢复保存的像素滚动偏移，保存时刻可能已滚离光标行，还原的是「当时的画面」而非光标位置。
+- 修复：`restoreCursor` 改用 `EditorView.scrollIntoView(head, {y:"center"})`，恢复选区后光标行居中；滚动偏移仍归档但不再参与恢复。
+- 真机实证：101 行文档、光标行 78、保存时 s=1401（行 78 在视口上方）→ 强杀重开 → 视口行 57–96、行 78 高亮居中（78:5）。238 单测 / 0 失败、门禁全绿。
+- 产物 `android/dist/scratchpad-{arm64-v8a,x86_64}-release-0.9.10.apk`。桌面版本不变。
+
+## 修订五十（桌面 1.17.6）：Markdown 悬浮工具条 + 标签右键复制路径
+
+**日期**：2026-11-29　**范围**：桌面
+
+### 一、功能内容
+
+- **Markdown 格式化悬浮工具条（悬浮键式）**：编辑区源码视图外套
+  `Gtk.Overlay`，右下角「Aa」悬浮键点击弹出两行工具条 Popover
+  （14 个按钮：加粗/斜体/删除线/高亮/行内代码/H1–H3/无序/有序/待办/引用/
+  链接/代码块），与 Android R52–R55 悬浮工具条语义对齐。设计要点：
+  悬浮键锚定编辑区角落、不跟随选区（2026-11-28 评估结论），因此无需
+  TextIter→窗口坐标换算；每次动作后 `view.grab_focus()` 归还焦点并收起
+  Popover，保证连续操作（加粗→斜体）选区体验。
+- **格式化动作层**：`EditorPage.md_format(kind)` 统一入口，命令面板
+  （14 条「Markdown：…」）、悬浮工具条共用；快捷键 Ctrl+B（加粗）、
+  Ctrl+I（斜体）经 keymap.ACCELS 登记（参与冲突检测与还原）。
+- **标签页右键菜单**：`Adw.TabView.set_menu_model` 自定义菜单
+  （复制目录路径 / 复制完整路径（含文件名））——上游源码核实菜单模型
+  完全由应用提供（默认 None 即无菜单），无需复刻内置项；`setup-menu`
+  里按该页是否关联本机文件（store.source_path_of）启用/禁用两项，
+  未关联时置灰。复制走 set_clipboard_utf8 + toast 回显。
+
+### 二、过程中修复的真实缺陷
+
+1. **TextIter 排序不可靠**：`sorted(get_selection_bounds())` 对
+   (head, anchor) 无序二元组无效（探针实证 [7,2] 被视为已序）→
+   包裹/邻接判断错位。改为按 get_offset() 数值比较。
+2. **行编辑偏移位移**：多行前缀编辑按正序应用时，前面行的插入使后面
+   行的原始偏移失效（有序列表三行全部插到行首）。改为先算好
+   (start, delete_len, insert) 再**倒序**应用（_apply_line_edits）。
+3. `get_iter_at_line` 经 PyGObject 暴露为 (ok, iter) 元组（GTK 4.22，
+   仓库内已有同类注释），解包修正。
+
+### 三、测试证据
+
+- 新增 `tests/test_md_toolbar.py` GUI 冒烟（20 项断言全过）：工具条结构
+  （悬浮键 MenuButton + 14 按钮）、包裹插入/选区去壳/邻接去壳、
+  标题加/去/换级、无序/有序编号/待办/引用、链接占位选中、空代码块、
+  Ctrl+B/I 登记右键菜单两项与启用/禁用。
+- 全量回归 **243 例 OK**。
+
+### 四、版本与产物
+
+- 桌面 1.17.5 → **1.17.6**；`dist/gscratchpad_1.17.6-1_all.deb`。
+- Android 本轮无代码改动，维持 0.9.10/57。

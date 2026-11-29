@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import gi
 
@@ -162,6 +163,16 @@ class EditorPage(Gtk.Box):
         # False，不显式打开时宽度会退到最小内容宽，整个编辑器只剩几十像素。
         self.source_scroller.set_hexpand(True)
 
+        # ---- Markdown 格式化悬浮条（悬浮键式，2026-11-29 修订四十二）：
+        # 源码滚动区外套 Overlay，右下角悬浮键点击弹出工具条 Popover。
+        # 悬浮键锚定在编辑区角落固定位置、不跟随选区（与 Android R52-R55
+        # 悬浮工具条语义对齐），因此无需 TextIter→窗口坐标换算。
+        self._src_overlay = Gtk.Overlay()
+        self._src_overlay.set_child(self.source_scroller)
+        self._src_overlay.set_hexpand(True)
+        self._md_key = self._build_md_toolbar()
+        self._src_overlay.add_overlay(self._md_key)
+
         # ---- 写作模式：把滚动区收窄并在编辑区居中（宽度按百分比可调）
         # 用「Box（撑满）+ 两侧 hexpand 空白 + 固定宽度子滚动区」实现居中，
         # 而不用 Adw.Clamp 系：实测 Adw.ClampScrollable 对 GtkSource.View 不按
@@ -200,7 +211,7 @@ class EditorPage(Gtk.Box):
         self._write_pad_left.set_visible(False)
         self._write_pad_right.set_visible(False)
         self.source_box.append(self._write_pad_left)
-        self.source_box.append(self.source_scroller)
+        self.source_box.append(self._src_overlay)
         self.source_box.append(self._write_pad_right)
         self.source_box.connect("notify::width", self._on_source_width_changed)
         self.connect("map", self._on_page_mapped)
@@ -1154,6 +1165,282 @@ class EditorPage(Gtk.Box):
         finally:
             self.buffer.end_user_action()
         return True
+
+    # ------------------------------------------------------------------ Markdown 格式化悬浮条
+
+    # 工具条按钮布局（两行）与提示文案。动作语义与 Android R52-R55 悬浮
+    # 工具条对齐：包裹类可自动识别已包裹选区（去壳/邻接标记去壳），行
+    # 前缀类逐行切换。
+    MD_ROWS: tuple[tuple[tuple[str, str], ...], ...] = (
+        (("B", "bold"), ("I", "italic"), ("S", "strike"), ("高亮", "highlight"),
+         ("行内码", "inline-code"), ("H1", "h1"), ("H2", "h2"), ("H3", "h3")),
+        (("• 列表", "bullet"), ("1. 列表", "number"), ("☐ 待办", "todo"),
+         ("❝ 引用", "quote"), ("🔗 链接", "link"), ("代码块", "code-block")),
+    )
+    MD_LABELS: dict[str, str] = {
+        "bold": "加粗 **…**",
+        "italic": "斜体 *…*",
+        "strike": "删除线 ~~…~~",
+        "highlight": "高亮 ==…==",
+        "inline-code": "行内代码 `…`",
+        "h1": "一级标题 #",
+        "h2": "二级标题 ##",
+        "h3": "三级标题 ###",
+        "bullet": "无序列表（- 前缀切换）",
+        "number": "有序列表（1. 前缀切换）",
+        "todo": "待办列表（- [ ] 前缀切换）",
+        "quote": "引用（> 前缀切换）",
+        "link": "链接 [文本](地址)",
+        "code-block": "围栏代码块",
+    }
+
+    def _build_md_toolbar(self) -> Gtk.MenuButton:
+        """编辑区右下角悬浮键：点击弹出两行格式化按钮的 Popover。"""
+        rows = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=6,
+            margin_top=6, margin_bottom=6, margin_start=6, margin_end=6,
+        )
+        for row_spec in self.MD_ROWS:
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            for label, kind in row_spec:
+                btn = Gtk.Button(label=label)
+                btn.set_css_classes(["flat"])
+                btn.set_tooltip_text(self.MD_LABELS.get(kind, kind))
+                btn.connect("clicked", self._on_md_button, kind)
+                box.append(btn)
+            rows.append(box)
+        popover = Gtk.Popover()
+        popover.set_child(rows)
+        key = Gtk.MenuButton(popover=popover)
+        key.set_child(Gtk.Label(label="Aa"))
+        key.set_css_classes(["flat", "osd", "circular"])
+        key.set_halign(Gtk.Align.END)
+        key.set_valign(Gtk.Align.END)
+        key.set_margin_bottom(8)
+        key.set_margin_end(8)
+        key.set_tooltip_text("Markdown 格式化工具条")
+        return key
+
+    def _on_md_button(self, _btn: Gtk.Button, kind: str) -> None:
+        self.md_format(kind)
+        self._md_key.get_popover().popdown()
+        # 焦点还给编辑器：保住选区、保持连续操作（加粗→斜体）体验
+        self.view.grab_focus()
+
+    # ---- 格式化动作（win.md-format 参数来源，命令面板与工具条共用）
+
+    _MD_WRAP_MARKERS = {
+        "bold": "**",
+        "italic": "*",
+        "strike": "~~",
+        "highlight": "==",
+        "inline-code": "`",
+    }
+
+    def md_format(self, kind: str) -> None:
+        """统一入口：包裹类 / 行前缀类 / 特殊插入。无编辑效果时静默返回。"""
+        if kind in self._MD_WRAP_MARKERS:
+            self._md_wrap(self._MD_WRAP_MARKERS[kind])
+        elif kind in ("h1", "h2", "h3"):
+            self._md_heading(int(kind[1]))
+        elif kind in ("bullet", "number", "todo", "quote"):
+            self._md_line_prefix(kind)
+        elif kind == "link":
+            self._md_link()
+        elif kind == "code-block":
+            self._md_code_block()
+
+    def _select_offsets(self, start: int, end: int) -> None:
+        """按字符偏移设置选区（光标定位用，越界自动钳制）。"""
+        n = self.buffer.get_char_count()
+        start = max(0, min(int(start), n))
+        end = max(start, min(int(end), n))
+        self.buffer.select_range(
+            self.buffer.get_iter_at_offset(start), self.buffer.get_iter_at_offset(end)
+        )
+
+    def _md_sel_offsets(self) -> tuple[int, int]:
+        """选区字符偏移 (start, end)。注意 get_selection_bounds() 返回的
+        二元组是 head/anchor 顺序（不保证 start 在前），且 TextIter 之间
+        的 sorted() 比较不可靠（探针实证 [7,2] 视为已序），必须按数值排。"""
+        sel = self.buffer.get_selection_bounds()
+        if sel and len(sel) == 2:
+            a, b = sel[0].get_offset(), sel[1].get_offset()
+            return (a, b) if a <= b else (b, a)
+        off = self.buffer.get_iter_at_mark(self.buffer.get_insert()).get_offset()
+        return off, off
+
+    def _md_wrap(self, marker: str) -> None:
+        """包裹选区 / 去壳 / 邻接标记去壳 / 无选区时插入标记对。
+
+        与 Android editor.js 的 bn() 同语义：选中文本已含首尾标记 → 去壳；
+        选区两侧紧邻同款标记 → 去掉邻接标记；否则插入标记对并保持文本选中。
+        """
+        b = self.buffer
+        L = len(marker)
+        so, eo = self._md_sel_offsets()
+        text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        if text and len(text) >= 2 * L and text.startswith(marker) and text.endswith(marker):
+            inner = text[L:-L]
+            b.begin_user_action()
+            b.delete(b.get_iter_at_offset(so), b.get_iter_at_offset(eo))
+            b.insert(b.get_iter_at_offset(so), inner)
+            self._select_offsets(so, so + len(inner))
+            b.end_user_action()
+            return
+        if (
+            so >= L
+            and b.get_text(b.get_iter_at_offset(so - L), b.get_iter_at_offset(so), False) == marker
+            and b.get_text(b.get_iter_at_offset(eo), b.get_iter_at_offset(eo + L), False) == marker
+        ):
+            b.begin_user_action()
+            b.delete(b.get_iter_at_offset(eo), b.get_iter_at_offset(eo + L))
+            b.delete(b.get_iter_at_offset(so - L), b.get_iter_at_offset(so))
+            self._select_offsets(so - L, eo - L)
+            b.end_user_action()
+            return
+        b.begin_user_action()
+        b.insert(b.get_iter_at_offset(eo), marker)
+        b.insert(b.get_iter_at_offset(so), marker)
+        self._select_offsets(so + L, eo + L)
+        b.end_user_action()
+
+    _MD_PREFIX_RES = {
+        "h1": re.compile(r"^#{1,6}\s*"),
+        "bullet": re.compile(r"^[-*]\s+"),
+        "number": re.compile(r"^\d+\.\s+"),
+        "todo": re.compile(r"^[-*]\s\[[ xX]\]\s*"),
+        "quote": re.compile(r"^>\s?"),
+    }
+
+    def _iter_line_offsets(self) -> list[tuple[int, int]]:
+        """选区覆盖的整行（起止行号），返回各行的 (起始偏移, 行文本)。"""
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        line_a = b.get_iter_at_offset(so).get_line()
+        line_b = b.get_iter_at_offset(eo).get_line()
+        out: list[tuple[int, int]] = []
+        for ln in range(line_a, line_b + 1):
+            _ok, it = b.get_iter_at_line(ln)  # GTK 4.22 经 Python 暴露为 (ok, iter) 元组
+            start = it.get_offset()
+            end = it.copy()
+            end.forward_to_line_end()
+            out.append((start, b.get_text(it, end, False)))
+        return out
+
+    def _md_heading(self, level: int) -> None:
+        """标题前缀切换：同级 → 去掉；异级 → 换级；无 → 加。
+
+        偏移位移注意：编辑会改变后续行偏移，因此按行号**倒序**应用
+        （start_off 大的先编辑），前面行的偏移保持有效。
+        """
+        b = self.buffer
+        lines = self._iter_line_offsets()
+        pat = self._MD_PREFIX_RES["h1"]
+        edits: list[tuple[int, int, str]] = []  # (start, delete_len, insert)
+        for start_off, text in lines:
+            m = pat.match(text)
+            if m and len(m.group(0).rstrip()) == level:
+                edits.append((start_off, len(m.group(0)), ""))
+            elif m:
+                edits.append((start_off, len(m.group(0)), "#" * level + " "))
+            else:
+                edits.append((start_off, 0, "#" * level + " "))
+        self._apply_line_edits(edits)
+
+    def _md_line_prefix(self, kind: str) -> None:
+        """行前缀类切换：本类前缀全覆盖 → 移除；否则给缺失行加上。
+
+        有序列表按行内出现顺序重新编号（与 Android El() 同语义）。
+        编辑按倒序应用（同 _md_heading，防止偏移位移）。
+        """
+        b = self.buffer
+        lines = self._iter_line_offsets()
+        pat = self._MD_PREFIX_RES[kind]
+
+        def has(text: str) -> bool:
+            return bool(pat.match(text.lstrip()) or pat.match(text))
+
+        all_have = all(has(t) for _, t in lines)
+        # 先按原始顺序算好每行的 (start, delete_len, insert)
+        edits: list[tuple[int, int, str]] = []
+        num = 1
+        for start_off, text in lines:
+            m = pat.match(text)
+            if m:
+                if all_have:
+                    edits.append((start_off, len(m.group(0)), ""))
+                else:
+                    edits.append((start_off, 0, ""))  # 已有前缀的行不动
+                    num += 1 if kind == "number" else 0
+                continue
+            if kind == "bullet":
+                ins = "- "
+            elif kind == "number":
+                ins = f"{num}. "
+                num += 1
+            elif kind == "todo":
+                ins = "- [ ] "
+            else:
+                ins = "> "
+            edits.append((start_off, 0, ins))
+        self._apply_line_edits(edits)
+
+    def _apply_line_edits(self, edits: list[tuple[int, int, str]]) -> None:
+        """倒序应用行编辑（start_off 降序），并给整组编辑合并为一次撤销。"""
+        if not any(d or ins for _, d, ins in edits):
+            return
+        b = self.buffer
+        b.begin_user_action()
+        cursor = -1
+        for start_off, del_len, insert in sorted(edits, key=lambda e: -e[0]):
+            if del_len:
+                b.delete(
+                    b.get_iter_at_offset(start_off),
+                    b.get_iter_at_offset(start_off + del_len),
+                )
+            if insert:
+                b.insert(b.get_iter_at_offset(start_off), insert)
+            cursor = start_off + len(insert)
+        b.end_user_action()
+        if cursor >= 0:
+            self._select_offsets(cursor, cursor)
+
+    def _md_link(self) -> None:
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        b.begin_user_action()
+        if text:
+            insert = f"[{text}](链接地址)"
+            b.delete(b.get_iter_at_offset(so), b.get_iter_at_offset(eo))
+            b.insert(b.get_iter_at_offset(so), insert)
+            # 选中「链接地址」占位（len("[text](") 之后）
+            head = so + len(insert) - len("链接地址)")
+            self._select_offsets(head, head + len("链接地址"))
+        else:
+            b.insert(b.get_iter_at_offset(so), "[]()")
+            self._select_offsets(so + 1, so + 1)
+        b.end_user_action()
+
+    def _md_code_block(self) -> None:
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        b.begin_user_action()
+        if text:
+            inner = text if text.endswith("\n") else text
+            insert = f"```\n{inner}\n```"
+        else:
+            insert = "```\n\n```"
+        b.delete(b.get_iter_at_offset(so), b.get_iter_at_offset(eo))
+        b.insert(b.get_iter_at_offset(so), insert)
+        if text:
+            self._select_offsets(so + 4, so + 4 + len(inner))
+        else:
+            self._select_offsets(so + 4, so + 4)
+        b.end_user_action()
 
     # ------------------------------------------------------------------ 图片拖放
 

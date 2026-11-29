@@ -40,14 +40,17 @@ let view = null;
 let selectionEmitTimer = 0;
 
 function selectionInfo() {
-  if (!view) return { from: 0, to: 0, empty: true, text: "", line: 1, column: 1 };
+  if (!view) return { from: 0, to: 0, anchor: 0, head: 0, empty: true, text: "", line: 1, column: 1, scroll: 0 };
   const sel = view.state.selection.main;
   const from = Math.min(sel.from, sel.to);
   const to = Math.max(sel.from, sel.to);
   const line = view.state.doc.lineAt(sel.head);
   return {
-    from, to, empty: from === to, text: view.state.sliceDoc(from, to),
+    from, to, anchor: sel.anchor, head: sel.head, empty: from === to,
+    text: view.state.sliceDoc(from, to),
     line: line.number, column: sel.head - line.from + 1,
+    // R56：跨重启记忆阅读/编辑位置——滚动偏移随选区一并回传宿主
+    scroll: Math.round(view.scrollDOM.scrollTop),
   };
 }
 
@@ -321,6 +324,23 @@ window.NativeEditor = {
 
   /** 选区真源：CM 位置区间（from/to）、是否空选区、选中文本。 */
   selection() { return JSON.stringify(selectionInfo()); },
+
+  // R56/R57：跨重启恢复阅读/编辑位置——a/h 为字符偏移（越界钳制到文档长度）。
+  // R57 用户实测反馈：恢复保存的像素滚动偏移会把光标行留在视口外（被顶部遮盖，需手动找）。
+  // 改为以光标为锚：恢复选区后由 CM scrollIntoView 把光标行居中，保证打开即见光标。
+  // 宿主可能传单个对象 {"a":..,"h":..,"s":..}（Kotlin 侧整包 JSON 直传），也兼容逐参调用。
+  restoreCursor(a, h, s) {
+    if (!view) return JSON.stringify(selectionInfo());
+    if (a && typeof a === "object") { s = a.s; h = a.h; a = a.a; }
+    const max = view.state.doc.length;
+    const aa = Math.max(0, Math.min(Math.floor(Number(a) || 0), max));
+    const hh = Math.max(0, Math.min(Math.floor(Number(h) || aa), max));
+    view.dispatch({
+      selection: EditorSelection.range(aa, hh),
+      effects: EditorView.scrollIntoView(hh, { y: "center" }),
+    });
+    return JSON.stringify(selectionInfo());
+  },
 
   setSelection(from, to) {
     const max = view.state.doc.length;
@@ -1196,6 +1216,12 @@ window.NativeEditor.selfCheckEdit = () => {
   const GAP = 620;
   window.NativeEditor.setDoc("alpha beta gamma");
   out.historyClean = undoDepth(view.state) === 0;
+  // R56：restoreCursor 往返 + 越界钳制（对象形态与宿主传参一致；999999 须钳到文档长度 16）
+  window.NativeEditor.restoreCursor({ a: 6, h: 6, s: 0 });
+  out.cursorRestore = view.state.selection.main.anchor === 6;
+  window.NativeEditor.restoreCursor({ a: 999999, h: 999999, s: 0 });
+  out.cursorClamp = view.state.selection.main.head === view.state.doc.length;
+  window.NativeEditor.setSelection(0, 0);
   setTimeout(() => {
     const tb = document.getElementById("toolbar");
     out.toolbarVisible = !!tb && !tb.hidden;

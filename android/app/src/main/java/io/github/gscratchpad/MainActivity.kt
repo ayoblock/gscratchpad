@@ -409,6 +409,9 @@ class MainActivity : ComponentActivity() {
     private var editorSaveJob: kotlinx.coroutines.Job? = null
     private var editorOpen: Boolean = false
     private var editorAttachedAt: Long = 0
+    /** R56 光标/阅读位置记忆：防抖落盘任务与最近一次选区 JSON（切换文档前 flush 用）。 */
+    private var cursorSaveJob: kotlinx.coroutines.Job? = null
+    private var lastCursorJson: String? = null
     /**
      * 编辑器世代号：每次打开/关闭 +1。
      * 用于屏蔽「打开 A → 关闭 → 打开 B」时旧协程（关闭时的落盘、reload 的 activate）
@@ -524,7 +527,16 @@ class MainActivity : ComponentActivity() {
             runCatching { saveEditorPrefs(json) }
         }
         host.onSelectionChanged = { json ->
-            android.util.Log.d("Gscratchpad", "editor selection $json")
+            // R56：跨重启记忆阅读/编辑位置——滚动/拖选高频触发，防抖 500ms 落盘
+            lastCursorJson = json
+            val id = editingDocId
+            if (id.isNotEmpty()) {
+                cursorSaveJob?.cancel()
+                cursorSaveJob = lifecycleScope.launch {
+                    kotlinx.coroutines.delay(500)
+                    saveEditorCursor(id, json)
+                }
+            }
         }
         host.onAction = ::onEditorAction
         // R41：目录里未入库的文件用 file: 虚拟 id，点选时按需导入再打开；已入库的走原切换。
@@ -610,6 +622,8 @@ class MainActivity : ComponentActivity() {
     private fun openEditor(docId: String) {
         val host = editorHost ?: return
         val view = editorView ?: return
+        // 先把上一文档防抖窗口内的光标位置落盘（editingDocId 此刻仍是旧文档）
+        flushEditorCursor(editingDocId)
         editorEpoch += 1
         val myEpoch = editorEpoch
         lifecycleScope.launch {
@@ -630,6 +644,8 @@ class MainActivity : ComponentActivity() {
             view.postDelayed({ if (editingDocId == docId) editorHost?.setTitle(editorTitle) }, 400)
             val t0 = java.lang.System.nanoTime()
             host.setDocument(doc.content)
+            // R56：恢复上次阅读/编辑位置（页面未就绪时 EditorHost 内部排队，保序于 setDoc）
+            readEditorCursor(docId)?.let { host.restoreCursor(it) }
             android.util.Log.d(
                 "Gscratchpad",
                 "editor mount id=$docId ${doc.content.length} chars load=" +
@@ -688,6 +704,7 @@ class MainActivity : ComponentActivity() {
         val id = editingDocId
         val snapshot = editorLatest
         val snapshotRev = editorRevision
+        flushEditorCursor(id)
         editorEpoch += 1
         val myEpoch = editorEpoch
         editorSaveJob?.cancel()
@@ -725,6 +742,42 @@ class MainActivity : ComponentActivity() {
             saveExternalIfBound(id, editorLatest)
         }
     }
+
+    // ---- R56 跨重启记忆阅读/编辑光标位置 ----
+
+    /** 切换/关闭文档前把防抖窗口内未落盘的光标位置立即写入。 */
+    private fun flushEditorCursor(id: String) {
+        cursorSaveJob?.cancel()
+        val json = lastCursorJson ?: return
+        if (id.isNotEmpty()) saveEditorCursor(id, json)
+    }
+
+    /** 归档 anchor/head/scroll 三元组；>400 条时按 ts 淘汰最旧 50 条防膨胀。 */
+    private fun saveEditorCursor(docId: String, json: String) {
+        val src = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
+        val rec = org.json.JSONObject()
+            .put("a", src.optInt("anchor", src.optInt("from", 0)))
+            .put("h", src.optInt("head", src.optInt("from", 0)))
+            .put("s", src.optDouble("scroll", 0.0))
+            .put("ts", java.lang.System.currentTimeMillis())
+        val prefs = getSharedPreferences("editor-cursor", MODE_PRIVATE)
+        prefs.edit { putString(docId, rec.toString()) }
+        val all = prefs.all
+        if (all.size > 400) {
+            val stale = all.entries
+                .sortedBy {
+                    runCatching { org.json.JSONObject(it.value as? String ?: "{}").optLong("ts", 0) }
+                        .getOrDefault(0L)
+                }
+                .take(50)
+                .mapNotNull { it.key }
+            if (stale.isNotEmpty()) prefs.edit { stale.forEach { remove(it) } }
+        }
+    }
+
+    private fun readEditorCursor(docId: String): String? =
+        getSharedPreferences("editor-cursor", MODE_PRIVATE)
+            .getString(docId, null)?.takeIf { it.isNotEmpty() }
 
     /**
      * R33：若当前文档绑定了外部文件（另存/工作目录新建/外部打开都会写 sourcePath meta），

@@ -2,7 +2,7 @@
 
 本文只写已在本机（Linux，JDK 21）实际执行过的取值与数据；早期 Windows 环境安装记录见 [archive/ANDROID_ENV_SETUP.md](archive/ANDROID_ENV_SETUP.md)。命令均在 `android/` 下执行，本地命令形态见 §1「命令执行纪律」。
 
-> 当前版本 **0.9.8（versionCode 55）**，最近一轮 R55（2026-11-27）：编辑栏浮栏化 + 毛玻璃特效（backdrop-filter blur16 悬浮圆角，selbar 同步，旧内核 @supports 退化）；237 单测 / 0 失败，`coverageGate` / `lintRelease` 0 error / `verifyReleaseBudget` 全绿，upload key 出包至 `android/dist/`。逐轮变更史以 [ANDROID_STAGE_STATUS.md](ANDROID_STAGE_STATUS.md) 为唯一权威记录，本文不重复维护流水账。
+> 当前版本 **0.9.10（versionCode 57）**，最近一轮 R57（2026-11-28）：光标恢复以光标行为锚（scrollIntoView 居中，修复 R56 像素偏移还原致光标行被顶部遮盖）；238 单测 / 0 失败，`coverageGate` / `lintRelease` 0 error / `verifyReleaseBudget` 全绿，upload key 出包至 `android/dist/`。逐轮变更史以 [ANDROID_STAGE_STATUS.md](ANDROID_STAGE_STATUS.md) 为唯一权威记录，本文不重复维护流水账。
 
 ## 1. 工具链（实测）
 
