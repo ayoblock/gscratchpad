@@ -37,7 +37,7 @@ WRITING_CYCLE = ("off", "85", "75", "50")
 # 打字机模式光标行位置候选（视口百分比，50=居中，33≈SoloMD 的 1/3 处）
 TYPEWRITER_ALIGNS = ("25", "33", "50", "66", "75")
 from .outline import parse_headings  # noqa: E402
-from .sidebar import Sidebar  # noqa: E402
+from .sidebar import OutlinePanel, Sidebar  # noqa: E402
 from .store import Document, SaveState, Store  # noqa: E402
 
 AUTOSAVE_DELAY_MS = 300
@@ -151,6 +151,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._suppress_sidebar_persist = False
         self._outline_timer: int | None = None
         self._outline_sig: tuple | None = None
+        self._suppress_outline_persist = False
         self._closed_docs: list = []
         self._folder_dialog = None  # 目录搜索/替换对话框（防 GC）
         self.snippets: list[snippets.Snippet] = []
@@ -419,6 +420,16 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         # md-toggle 类：CSS 统一为 34×34（与图标按钮一致）+ normal 字重
         # （libadwaita 给所有 button 默认 bold，须显式覆盖）
         self.md_toggle.set_css_classes(["md-toggle"])
+
+        # 文档大纲开关（1.18.5，方案 A）：排在「Aa」左侧，F8 或本按钮开合；
+        # 打开后窗口右侧弹出大纲浮层，与左侧边栏互斥（用户拍板）；
+        # 每次启动一律收起（与侧边栏同策略），点击标题跳转不自动收起。
+        self.outline_toggle = Gtk.ToggleButton(
+            icon_name="view-list-bullet-symbolic",
+            tooltip_text="文档大纲（F8，窗口右侧浮层）",
+            active=False,
+        )
+        self.outline_toggle.connect("toggled", self._on_outline_toggled)
         self.md_toggle.connect("toggled", self._on_md_toolbar_toggled)
 
         # 日间 / 夜间主题切换（持久化到 meta，重启后保持）
@@ -428,6 +439,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.theme_button.connect("clicked", lambda *_: self.toggle_theme())
         header.pack_end(self.theme_button)
         header.pack_end(self.md_toggle)
+        header.pack_end(self.outline_toggle)
 
         root.append(header)
 
@@ -488,12 +500,35 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.sidebar_revealer.set_overflow(Gtk.Overflow.VISIBLE)
         self.sidebar_revealer.set_reveal_child(self.sidebar_button.get_active())
 
+        # 右侧大纲浮层（1.18.5）：镜像左侧悬浮侧栏——Overlay + Revealer +
+        # sidebar-float 卡片样式；SLIDE_LEFT 从右侧滑入。默认收起。
+        self.outline_panel = OutlinePanel(self)
+        self.outline_panel.set_size_request(280, -1)
+        self.outline_frame = Gtk.Box()
+        self.outline_frame.set_css_classes(["sidebar-float"])
+        self.outline_frame.set_margin_top(10)
+        self.outline_frame.set_margin_bottom(10)
+        self.outline_frame.set_margin_start(12)
+        self.outline_frame.set_margin_end(12)
+        self.outline_frame.append(self.outline_panel)
+
+        self.outline_revealer = Gtk.Revealer(
+            transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT,
+            transition_duration=180,
+        )
+        self.outline_revealer.set_child(self.outline_frame)
+        self.outline_revealer.set_halign(Gtk.Align.END)
+        self.outline_revealer.set_valign(Gtk.Align.FILL)
+        self.outline_revealer.set_overflow(Gtk.Overflow.VISIBLE)
+        self.outline_revealer.set_reveal_child(False)  # 默认关闭
+
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.append(self.tabbar)
         content.append(self.tabview)
         self.overlay = Gtk.Overlay()
         self.overlay.set_child(content)
         self.overlay.add_overlay(self.sidebar_revealer)
+        self.overlay.add_overlay(self.outline_revealer)
         root.append(self.overlay)
 
         # 状态栏
@@ -579,6 +614,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 "视图",
                 [
                     Command("显示 / 隐藏侧边栏", "win.toggle-sidebar", keywords="sidebar 侧栏"),
+                    Command("显示 / 隐藏文档大纲（右侧浮层）", "win.toggle-outline", keywords="outline 大纲 目录 toc"),
                     Command("侧栏：笔记列表", "win.sidebar-view", "notes", keywords="notes 笔记"),
                     Command("侧栏：文件夹", "win.sidebar-view", "folders", keywords="folder 文件夹"),
                     Command("侧栏：本机磁盘", "win.sidebar-view", "disk", keywords="disk 磁盘 文件树"),
@@ -752,6 +788,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("insert-image", lambda *_: self.choose_image())
         add("export-pdf", lambda *_: self.export_pdf())
         add("toggle-sidebar", lambda *_: self.toggle_sidebar())
+        add("toggle-outline", lambda *_: self.toggle_outline())
         add(
             "sidebar-view",
             lambda _a, value: self.show_sidebar_view(value.get_string()),
@@ -1520,6 +1557,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         """显示/隐藏悬浮侧栏（不改变编辑区宽度，只做滑入淡出）。"""
         self.sidebar_revealer.set_reveal_child(bool(visible))
         if visible:
+            # 与右侧大纲浮层互斥（用户拍板）：开侧栏自动收大纲
+            if self.outline_visible():
+                self.hide_outline()
             self._schedule_outline_refresh(0)
         if persist:
             self.store.set_meta("sidebar_visible", "1" if visible else "0", wait=True)
@@ -1529,6 +1569,41 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
     def toggle_sidebar(self) -> None:
         self.sidebar_button.set_active(not self.sidebar_button.get_active())
+
+    # ---- 右侧大纲浮层（1.18.5，方案 A：开关右上角 / 右侧滑入 / 与侧栏互斥）----
+
+    def _on_outline_toggled(self, button) -> None:
+        self.set_outline_visible(
+            button.get_active(), persist=not self._suppress_outline_persist
+        )
+
+    def set_outline_visible(self, visible: bool, *, persist: bool = True) -> None:
+        """右侧大纲浮层显隐；与左侧边栏互斥——打开一边自动收另一边。"""
+        visible = bool(visible)
+        if visible and self.sidebar_visible():
+            self.hide_sidebar()
+        self.outline_revealer.set_reveal_child(visible)
+        if visible:
+            self._schedule_outline_refresh(0)
+        if persist:
+            self.store.set_meta("outline_visible", "1" if visible else "0", wait=True)
+
+    def outline_visible(self) -> bool:
+        return self.outline_revealer.get_reveal_child()
+
+    def toggle_outline(self) -> None:
+        self.outline_toggle.set_active(not self.outline_toggle.get_active())
+
+    def hide_outline(self) -> None:
+        """收起大纲浮层但不改写偏好值（互斥/一次性动作专用）。"""
+        if not self.outline_visible() and not self.outline_toggle.get_active():
+            return
+        self._suppress_outline_persist = True
+        try:
+            self.outline_toggle.set_active(False)
+        finally:
+            self._suppress_outline_persist = False
+        self.outline_revealer.set_reveal_child(False)
 
     def hide_sidebar(self) -> None:
         """收起侧栏，但不改写偏好值（sidebar_visible 保持原值）。
@@ -1588,20 +1663,29 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page = self._current_page()
         if page is None:
             self._outline_sig = ()
-            self.sidebar.set_outline([], fmt="")
+            self._dispatch_outline([], fmt="")
             return False
         if page.format != "md":
             if self._outline_sig != ("", page.format):
                 self._outline_sig = ("", page.format)
-                self.sidebar.set_outline([], fmt=page.format)
+                self._dispatch_outline([], fmt=page.format)
             return False
         headings = parse_headings(page.snapshot_text())
         sig = tuple((h.level, h.text, h.line) for h in headings)
         if sig == self._outline_sig:
             return False
         self._outline_sig = sig
-        self.sidebar.set_outline(headings, fmt="md")
+        self._dispatch_outline(headings, fmt="md")
         return False
+
+    def _dispatch_outline(self, headings: list, *, fmt: str = "md") -> None:
+        """把当前大纲分发给所有已注册视图（左栏大纲页 + 右侧浮层）。
+
+        防抖与签名去重在窗口层做（_schedule_outline_refresh / _outline_sig），
+        两个视图只接收同一份结果，不产生重复解析。
+        """
+        for view in (self.sidebar, self.outline_panel):
+            view.set_outline(headings, fmt=fmt)
 
     def goto_outline_heading(self, heading) -> None:
         """大纲点击：源码/分屏 → 定位到行；纯预览 → 滚动到对应标题。"""

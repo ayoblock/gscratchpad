@@ -2522,3 +2522,42 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 
 - 桌面 1.18.3 → **1.18.4**；`dist/gscratchpad_1.18.4-1_all.deb`
   （pkexec 本机安装成功）。Android 维持 0.9.10/57。
+
+## 修订五十八（桌面 1.18.5）：文档大纲右上角开关 + 右侧浮层（方案 A）
+
+**日期**：2026-11-30　**范围**：桌面
+
+### 一、变更内容（评估后用户拍板：互斥 / 跳转不收起 / F8）
+
+- **右上角开关**：标题栏新增「大纲」ToggleButton（view-list-bullet
+  图标、34×34 同款），排在「Aa」左侧（pack_end 实测 大纲 < Aa < 主题）。
+  默认关闭，每次启动一律收起（与侧边栏同策略）。
+- **右侧浮层**：镜像左侧悬浮侧栏基建——现有 Overlay 内挂第二个
+  Revealer（SLIDE_LEFT、180ms、halign END），复用 `.sidebar-float`
+  主题变量卡片样式（圆角/阴影/随主题），宽 280px。
+- **OutlinePanel 组件**（sidebar.py）：与左栏大纲页共用 OutlineRow /
+  parse_headings 数据源，set_outline 同签名；空态/非 md 占位齐全。
+- **数据流改造**：`_refresh_outline_now` → `_dispatch_outline` 把当前
+  大纲分发给左栏 + 右浮层两个视图；防抖（80/400ms）与签名去重仍在
+  窗口层共享，不产生重复解析。
+- **互斥**（拍板 1）：开大纲自动收侧栏、开侧栏自动收大纲（双向，
+  hide_outline/hide_sidebar 带 suppress-persist）。
+- **跳转不收起**（拍板 2）：点击标题 `goto_outline_heading`（源码/
+  分屏→定位到行，纯预览→滚动到标题），浮层保持打开。
+- **F8**（拍板 3）：`win.toggle-outline` 加速键 + 命令面板
+  「显示 / 隐藏文档大纲（右侧浮层）」入口。
+
+### 二、测试证据
+
+- 新增 `tests/test_outline_float.py` GUI 冒烟 23 断言全过：开关类型/
+  默认关/位置/F8、互斥双向（开大纲收侧栏、开侧栏收大纲）、3 标题
+  渲染、点击跳转（光标第 10 行 → 第 5 行「## 二级」）且浮层保持、
+  非 md 占位、开合与 meta 持久化回写。（GUI 脚本式套件，不占
+  unittest 计数。）
+- 全量回归 **243 例 OK**。
+
+### 三、版本与产物
+
+- 桌面 1.18.4 → **1.18.5**；`dist/gscratchpad_1.18.5-1_all.deb`
+  （pkexec 本机安装成功）。
+- Android 本轮无代码改动，维持 0.9.10/57。

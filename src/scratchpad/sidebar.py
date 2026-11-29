@@ -1344,3 +1344,89 @@ class OutlineRow(Gtk.ListBoxRow):
         box.append(label)
         self.set_child(box)
         self.set_tooltip_text(f"第 {heading.line} 行 · {heading.text}")
+
+
+class OutlinePanel(Gtk.Box):
+    """右侧大纲浮层内容（1.18.5，方案 A）。
+
+    与左栏大纲页共用同一套数据源（parse_headings / OutlineRow），由窗口
+    的「大纲」开关控制显隐：打开后从窗口右侧滑入，点击标题跳转正文，
+    **跳转后不自动收起**（用户拍板）；与左侧悬浮侧栏互斥。
+    """
+
+    def __init__(self, window) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.window = window
+
+        bar = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+            margin_start=12,
+            margin_end=6,
+            margin_top=6,
+            margin_bottom=6,
+        )
+        bar.append(Gtk.Image(icon_name="view-list-bullet-symbolic", css_classes=["dim-label"]))
+        self.count = Gtk.Label(label="大纲", xalign=0, hexpand=True, css_classes=["dim-label"])
+        bar.append(self.count)
+        self.append(bar)
+
+        self.list = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.list.connect("row-activated", self._on_activated)
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_child(self.list)
+        self.append(scroller)
+
+        self.hint = Gtk.Label(
+            label="点击标题可跳转到对应位置",
+            xalign=0,
+            wrap=True,
+            margin_start=12,
+            margin_end=12,
+            margin_bottom=8,
+            css_classes=["dim-label", "caption"],
+        )
+        self.append(self.hint)
+
+    # 与 Sidebar._placeholder_row 同款（独立小实现，避免牵动左栏）
+    def _placeholder_row(self, text: str) -> Gtk.Widget:
+        return Gtk.Label(
+            label=text,
+            xalign=0,
+            wrap=True,
+            margin_start=12,
+            margin_end=12,
+            margin_top=6,
+            margin_bottom=6,
+            css_classes=["dim-label"],
+        )
+
+    def set_outline(self, headings: list, *, fmt: str = "md") -> None:
+        """与 Sidebar.set_outline 同签名同语义：由窗口统一分发当前大纲。"""
+        while (child := self.list.get_first_child()) is not None:
+            self.list.remove(child)
+
+        if fmt != "md":
+            self.count.set_text("大纲")
+            self.hint.set_text("大纲只对 Markdown 文档生效")
+            self.list.append(self._placeholder_row("当前标签不是 Markdown 文档"))
+            return
+        if not headings:
+            self.count.set_text("大纲")
+            self.hint.set_text("用 # 一级 / ## 二级 这样的写法添加标题")
+            self.list.append(self._placeholder_row("这篇笔记还没有标题"))
+            return
+
+        self.count.set_text(f"大纲 · {len(headings)}")
+        self.hint.set_text("点击标题可跳转到对应位置")
+        base = min(h.level for h in headings)
+        for heading in headings:
+            self.list.append(OutlineRow(heading, base))
+
+    def _on_activated(self, _list, row) -> None:
+        heading = getattr(row, "heading", None)
+        if heading is None:
+            return
+        self.window.goto_outline_heading(heading)
