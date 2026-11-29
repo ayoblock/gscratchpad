@@ -42,20 +42,50 @@ window {
   background-color: rgba(12, 12, 12, 0.85);
 }
 
-/* Markdown 工具条卡片：非弹出层（Popover 高度分配异常，1.17.9 弃用），
-   直接浮在 overlay 里；配色用主题变量——明浅暗深，天然随主题 */
+/* Markdown 工具条：科技风玻璃条（1.18.0）。非弹出层，直接浮在
+   overlay 里；明暗主题下均为刻意深色玻璃 + 科技蓝描边观感 */
 .md-bar {
-  background-color: @popover_bg_color;
-  color: @popover_fg_color;
-  border: 1px solid alpha(@window_fg_color, 0.15);
-  border-radius: 10px;
-  box-shadow: 0 3px 12px alpha(black, 0.22);
+  background-color: rgba(15, 18, 28, 0.85);
+  border: 1px solid rgba(110, 170, 255, 0.4);
+  border-radius: 12px;
+  box-shadow: 0 2px 10px alpha(black, 0.35), 0 0 8px rgba(90, 150, 255, 0.25);
+  padding: 2px;
 }
 .md-bar button {
   font-size: 9pt;
   min-width: 0;
   padding: 1px 7px;
   margin: 0;
+  color: #dfe7f3;
+  background-image: none;
+  background-color: transparent;
+  border-radius: 8px;
+}
+.md-bar button:hover {
+  background-color: rgba(90, 150, 255, 0.28);
+  color: #ffffff;
+}
+.md-key {
+  font-size: 9pt;
+  min-width: 0;
+  min-height: 0;
+  padding: 1px 8px;
+  margin: 0;
+  color: #dfe7f3;
+  background-image: none;
+  background-color: rgba(90, 150, 255, 0.16);
+  border: 1px solid rgba(110, 170, 255, 0.45);
+  border-radius: 8px;
+  box-shadow: none;
+}
+.md-key:hover {
+  background-color: rgba(90, 150, 255, 0.3);
+  color: #ffffff;
+}
+.md-key:checked {
+  background-color: rgba(90, 150, 255, 0.42);
+  color: #ffffff;
+  box-shadow: 0 0 6px rgba(90, 150, 255, 0.45);
 }
 
 /* 悬浮侧边栏：圆角卡片 + 阴影，浮在正文之上，开关时不改变编辑区宽度 */

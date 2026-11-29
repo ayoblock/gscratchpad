@@ -63,9 +63,10 @@ class MdGuiTest:
         self.page = w.new_tab("md")
         b = self.page.buffer
 
-        # 悬浮键与工具条结构（1.17.9：Toggle 键 + Overlay 内悬浮卡片）
+        # 悬浮键与工具条结构（1.18.0：键内嵌单行科技风玻璃条）
         key = getattr(self.page, "_md_key", None)
         bar = getattr(self.page, "_md_bar", None)
+        btns = getattr(self.page, "_md_btns", None)
         top = getattr(self.page, "_md_top", None)
         self.out["md_key"] = isinstance(key, Gtk.ToggleButton)
         self.out["md_key_top_left"] = (
@@ -73,31 +74,31 @@ class MdGuiTest:
             and top.get_halign() == Gtk.Align.START
             and top.get_valign() == Gtk.Align.START
         )
-        self.out["md_key_visible_style"] = (
-            "md-key" in key.get_css_classes()
-            and "osd" not in key.get_css_classes()
-        )
-        self.out["bar_single_row"] = (
+        self.out["key_in_bar_single_row"] = (
             isinstance(bar, Gtk.Box)
             and bar.get_orientation() == Gtk.Orientation.HORIZONTAL
+            and list(bar)[0] is key
+            and list(bar)[1] is btns
         )
-        self.out["bar_theme_colors"] = "md-bar" in bar.get_css_classes()
-        self.out["bar_hidden_initially"] = not bar.get_visible()
+        self.out["tech_glass_style"] = (
+            "md-bar" in bar.get_css_classes() and "md-key" in key.get_css_classes()
+        )
+        self.out["btns_hidden_initially"] = not btns.get_visible()
         try:
             n_buttons = sum(
-                isinstance(c, Gtk.Button) for c in list(bar.observe_children())
+                isinstance(c, Gtk.Button) for c in list(btns.observe_children())
             )
         except Exception:  # noqa: BLE001
             n_buttons = -1
         self.out["toolbar_buttons"] = n_buttons
         # 点击式持久化链路：点键展开 → 点格式按钮保持 → 再点键收回
         key.set_active(True)
-        self.out["bar_open_on_key"] = bar.get_visible()
-        fmt_btn = next(c for c in list(bar) if isinstance(c, Gtk.Button))
+        self.out["bar_open_on_key"] = btns.get_visible()
+        fmt_btn = next(c for c in list(btns) if isinstance(c, Gtk.Button))
         fmt_btn.emit("clicked")
-        self.out["bar_kept_after_format"] = bar.get_visible()
+        self.out["bar_kept_after_format"] = btns.get_visible()
         key.set_active(False)
-        self.out["bar_closed_on_key"] = not bar.get_visible()
+        self.out["bar_closed_on_key"] = not btns.get_visible()
 
         # 包裹：无选区 → 插入标记对并停在中间
         b.set_text("hello")
