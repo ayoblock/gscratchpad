@@ -145,6 +145,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._writing_action: Gio.SimpleAction | None = None
         self._timers: dict[str, int] = {}
         self._pages: dict[str, EditorPage] = {}
+        # 关联文件的「载入时磁盘基线」：判定重载是否需要确认（见 _reload_page_file）
+        self._disk_baselines: dict[str, str] = {}
         self._closing = False
         self._file_save_banner_until = 0.0
         self._sidebar_timer: int | None = None
@@ -467,11 +469,12 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         # ---- 标签页右键菜单（修订四十二）：Adw.TabView 的菜单模型完全由应用
         # 提供（上游源码核实：默认 None 即无菜单），因此直接给出自定义菜单。
-        # setup-menu(page) 里按该页是否关联本机文件启用/禁用复制路径项。
+        # setup-menu(page) 里按该页是否关联本机文件启用/禁用复制与重载项。
         self._tab_menu_page: Adw.TabPage | None = None
         tab_menu = Gio.Menu()
         tab_menu.append("复制目录路径", "win.tab-copy-dir")
         tab_menu.append("复制完整路径（含文件名）", "win.tab-copy-full")
+        tab_menu.append("重新加载本地文件", "win.tab-reload-file")
         self.tabview.set_menu_model(tab_menu)
         self.tabview.connect("setup-menu", self._on_tab_menu_setup)
 
@@ -852,6 +855,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._act_tab_copy_full = add(
             "tab-copy-full", lambda *_: self._copy_tab_path(full=True)
         )
+        self._act_tab_reload = add(
+            "tab-reload-file", lambda *_: self._reload_tab_file()
+        )
 
         mode_action = Gio.SimpleAction.new_stateful(
             "view-mode", GLib.VariantType.new("s"), GLib.Variant.new_string(MODE_SOURCE)
@@ -1121,12 +1127,14 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if self.store.get(page.doc_id) is None:
             # 文档已被永久删除：不再回写，避免"文档不存在"的错误提示
             self._pages.pop(page.doc_id, None)
+            self._disk_baselines.pop(page.doc_id, None)
             self._schedule_sidebar_refresh()
             return False
         self._save_page(page, wait=True)
         self._save_cursor(page)
         self.store.set_state(page.doc_id, "closed")
         self._pages.pop(page.doc_id, None)
+        self._disk_baselines.pop(page.doc_id, None)
         self._schedule_sidebar_refresh()
         GLib.idle_add(lambda *_: (self._persist_order(), False)[1] if not self._closing else False)
         # 关闭后若没有标签，补一个空白标签，保持“打开即可输入”的体验
@@ -1238,17 +1246,19 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------ 标签页右键菜单（修订四十二）
 
     def _on_tab_menu_setup(self, _view: Adw.TabView, page: Adw.TabPage | None) -> None:
-        """右键菜单打开时记录目标页，并按是否关联本机文件启用/禁用复制项。"""
+        """右键菜单打开时记录目标页，并按是否关联本机文件启用/禁用复制与重载项。"""
         self._tab_menu_page = page
         if page is None:
             self._act_tab_copy_dir.set_enabled(False)
             self._act_tab_copy_full.set_enabled(False)
+            self._act_tab_reload.set_enabled(False)
             return
         child = page.get_child()
         linked = self.store.source_path_of(getattr(child, "doc_id", "") or "")
         has = bool(linked)
         self._act_tab_copy_dir.set_enabled(has)
         self._act_tab_copy_full.set_enabled(has)
+        self._act_tab_reload.set_enabled(has)
 
     def _copy_tab_path(self, *, full: bool) -> None:
         page = self._tab_menu_page
@@ -1263,6 +1273,79 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         set_clipboard_utf8(text)
         label = "完整路径" if full else "目录路径"
         self.toast_overlay.add_toast(Adw.Toast(title=f"已复制{label}：{text}", timeout=4))
+
+    # ---- 重新加载本地文件（右键菜单项，磁盘内容为准）
+
+    def _reload_tab_file(self) -> None:
+        """右键菜单入口：重读目标标签关联的磁盘文件。"""
+        page = self._tab_menu_page.get_child() if self._tab_menu_page else None
+        if page is not None:
+            self._reload_page_file(page)
+
+    def _reload_page_file(self, page: EditorPage) -> None:
+        """从磁盘重读关联文件并整篇替换。
+
+        「无改动」判定不用「编辑器 vs 库内容」：自动保存防抖仅 300ms，
+        编辑过的内容大概率已刷进库，两者相等不代表无用户改动。改为对照
+        「载入时磁盘基线」（_disk_baselines：打开 / Ctrl+S 写回 / 上次
+        重载时刷新）；基线缺失（如从侧栏重开的文档）退化为对照当前磁盘
+        内容——不一致就确认，宁可多问不静默丢内容。
+        基线一致 → 静默刷新；不一致 → 确认后以磁盘为准丢弃。
+        """
+        doc_id = getattr(page, "doc_id", "") or ""
+        linked = self.store.source_path_of(doc_id)
+        if not linked:
+            return
+        try:
+            text = _read_text_file(Path(linked))
+        except (OSError, ValueError) as exc:
+            self.toast_overlay.add_toast(
+                Adw.Toast(title=f"无法重新加载 {Path(linked).name}：{exc}", timeout=5)
+            )
+            return
+        baseline = self._disk_baselines.get(doc_id)
+        unchanged = page.snapshot_text() == (
+            baseline if baseline is not None else text
+        )
+        if unchanged:
+            self._apply_reloaded_text(page, text)
+        else:
+            self._confirm_reload(page, text, linked)
+
+    def _confirm_reload(self, page: EditorPage, text: str, source: str) -> None:
+        dialog = Adw.AlertDialog(
+            heading="重新加载本地文件？",
+            body=(
+                f"「{Path(source).name}」与此标签当前内容不一致，"
+                "重新加载将以磁盘文件为准，丢弃该标签未写回磁盘的修改。"
+            ),
+        )
+        dialog.add_response("cancel", "取消")
+        dialog.set_default_response("cancel")
+        dialog.add_response("reload", "重新加载")
+        dialog.set_response_appearance("reload", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", self._on_reload_response, page, text)
+        self._reload_dialog = dialog  # 持引用防 GC（Adw.Dialog 无强引用可能被回收）
+        dialog.present(self)
+
+    def _on_reload_response(self, dialog, response, page: EditorPage, text: str) -> None:
+        if response != "reload":
+            return
+        if self._pages.get(page.doc_id) is not page:
+            return  # 确认期间标签已被关闭
+        self._apply_reloaded_text(page, text)
+
+    def _apply_reloaded_text(self, page: EditorPage, text: str, *, announce: bool = True) -> None:
+        """以磁盘内容整篇替换（可撤销），随后落库并刷新磁盘基线。"""
+        self._replace_page_text(page, text)
+        page.dirty = False
+        page.revision += 1
+        self._disk_baselines[page.doc_id] = text
+        self._save_page(page, wait=False)
+        if announce:
+            self.toast_overlay.add_toast(
+                Adw.Toast(title="已重新加载本地文件", timeout=4)
+            )
 
     def _on_page_edited(self, _page, page) -> None:
         self._cancel_timer(page.doc_id)
@@ -2163,6 +2246,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             saved = replace(doc, content=text, revision=doc.revision + 1)
             self.store.submit_save(saved, wait=True)
             self.store.set_source_path(doc.id, str(resolved))
+            self._disk_baselines[doc.id] = text
             page = self.add_tab(saved, activate=True)
             page.revision = saved.revision
             page.set_language_for_path(str(resolved))
@@ -2263,10 +2347,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 text = _read_text_file(Path(src))
             except (OSError, ValueError):
                 continue
-            self._replace_page_text(page, text)
-            page.dirty = False
-            page.revision += 1
-            self._save_page(page, wait=False)
+            self._apply_reloaded_text(page, text, announce=False)
             reloaded += 1
         if skipped:
             self.toast_overlay.add_toast(
@@ -2322,6 +2403,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             )
             self._set_save_ui("error", f"写入 {path.name} 失败")
             return
+        # 磁盘已与编辑器一致：刷新基线，此后重载无需确认
+        self._disk_baselines[page.doc_id] = page.snapshot_text()
         if link:
             self.store.set_source_path(page.doc_id, str(path.resolve()))
             page.set_language_for_path(str(path))
@@ -2610,6 +2693,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
     def _delete_document_now(self, doc_id: str) -> None:
         page = self._pages.pop(doc_id, None)
+        self._disk_baselines.pop(doc_id, None)
         self._cancel_timer(doc_id)
         assets.remove_assets(doc_id)
         self.store.delete_document(doc_id)

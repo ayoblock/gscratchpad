@@ -6,6 +6,8 @@
   窗口必须由 do_open 自己建出来（这是最容易漏、且表现为「双击只开空窗口」的坑）
 - URI 形式（%U）能解析成本地路径；非本地 URI 被拒绝且不崩溃
 - 同一文件重复打开只切标签，不产生重复标签
+- 标签右键菜单「重新加载本地文件」：无改动静默刷新 / 有改动先确认
+  （取消保留、确认丢弃）/ 文件缺失报错不动文档 / Ctrl+S 写回后静默
 """
 
 from __future__ import annotations
@@ -109,6 +111,69 @@ def main() -> int:
     pages_before = w.tabview.get_n_pages()
     open_path(HOME / "missing.md")
     out["missing_pages_unchanged"] = w.tabview.get_n_pages() == pages_before
+
+    # ---- 以下：标签右键菜单「重新加载本地文件」 ----
+
+    def page_by_source(suffix: str):
+        for p in w._pages.values():
+            src = w.store.source_path_of(p.doc_id)
+            if src and src.endswith(suffix):
+                return p
+        return None
+
+    def no_confirm(w):
+        """替身 _confirm_reload：只记录，不弹窗。返回 (替身, 记录 dict)。"""
+        captured: dict = {}
+        orig = w._confirm_reload
+
+        def spy(page, text, source):
+            captured["page"] = page
+            captured["text"] = text
+            captured["source"] = source
+
+        w._confirm_reload = spy
+        return (orig, captured)
+
+    # --- 场景 7：未编辑 + 磁盘被外部改写 -> 静默刷新 ---
+    page_a = page_by_source("a.md")
+    a_md.write_text("# 甲\n\n第一份文件（已改动）\n", encoding="utf-8")
+    orig_confirm, captured = no_confirm(w)
+    w._reload_page_file(page_a)
+    out["reload_silent_no_dialog"] = not captured
+    out["reload_silent_text_ok"] = "（已改动）" in page_a.snapshot_text()
+    out["reload_silent_baseline_ok"] = w._disk_baselines.get(page_a.doc_id) == a_md.read_text(encoding="utf-8")
+
+    # --- 场景 8：应用内有修改 -> 先确认；取消保留、确认丢弃 ---
+    page_a.buffer.insert_at_cursor("（应用内改动）", -1)
+    w._reload_page_file(page_a)  # 替身记录确认请求，不弹窗
+    out["reload_edited_asks_confirm"] = bool(captured) and captured["source"].endswith("a.md")
+    out["reload_cancel_keeps_text"] = "（应用内改动）" in page_a.snapshot_text()
+    # 走真对话框链路：重建确认框 -> emit response(reload) -> 处理器执行替换
+    w._confirm_reload = orig_confirm
+    w._reload_page_file(page_a)
+    dialog = getattr(w, "_reload_dialog", None)
+    out["reload_dialog_presented"] = dialog is not None and "重新加载" in dialog.get_heading()
+    dialog.emit("response", "reload")
+    out["reload_confirm_text_ok"] = page_a.snapshot_text() == a_md.read_text(encoding="utf-8")
+
+    # --- 场景 9：源文件已删除 -> toast，文档不动，不弹确认 ---
+    orig_confirm, captured = no_confirm(w)
+    before_b = page_by_source("b.txt").snapshot_text()
+    b_txt.unlink()
+    w._reload_page_file(page_by_source("b.txt"))
+    out["reload_missing_no_confirm"] = not captured
+    out["reload_missing_text_unchanged"] = page_by_source("b.txt").snapshot_text() == before_b
+
+    # --- 场景 10：Ctrl+S 写回后基线刷新 -> 再重载静默（含无外部改动场景） ---
+    page_c = page_by_source("c.html")
+    w.tabview.set_selected_page(page_c.tab)
+    page_c.buffer.insert_at_cursor("<!-- 追加 -->", -1)
+    w.save_active_to_file()
+    out["save_back_to_disk_ok"] = c_html.read_text(encoding="utf-8") == page_c.snapshot_text()
+    w._reload_page_file(page_c)
+    out["reload_after_save_silent"] = not captured
+    out["reload_after_save_text_ok"] = "<!-- 追加 -->" in page_c.snapshot_text()
+    w._confirm_reload = orig_confirm
 
     out["final_pages"] = w.tabview.get_n_pages()
     for key, value in out.items():
