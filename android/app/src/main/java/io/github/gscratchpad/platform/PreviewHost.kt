@@ -225,6 +225,33 @@ $mermaid
     if (h) h.scrollIntoView({block:'start'});
   };
 
+  /** R59 无标题文档比例对齐：按 0..1 滚动比例定位预览。 */
+  window.gsScrollToFraction = function(f){
+    var max = document.documentElement.scrollHeight - window.innerHeight;
+    var v = Math.max(0, Math.min(1, Number(f) || 0));
+    window.scrollTo(0, max > 0 ? v * max : 0);
+  };
+
+  /**
+   * R59 滚动事件推送：scroll → rAF 节流 → 桥回传 {y, top, frac}。
+   * top 一次算好随事件带回，宿主侧不再需要 topHeadingIndex 的 JS 往返。
+   */
+  var gsScrollPending = false;
+  window.addEventListener('scroll', function(){
+    if (gsScrollPending) return;
+    gsScrollPending = true;
+    requestAnimationFrame(function(){
+      gsScrollPending = false;
+      var max = document.documentElement.scrollHeight - window.innerHeight;
+      var frac = max > 0 ? window.scrollY / max : 0;
+      var top = window.gsTopHeadingIndex ? window.gsTopHeadingIndex() : -1;
+      try {
+        window.gscratchpad && window.gscratchpad.onScroll(
+          JSON.stringify({ y: window.scrollY, top: top, frac: frac }));
+      } catch (e) {}
+    });
+  }, { passive: true });
+
   /** 视口顶端命中的标题下标（最后一个 top<=8px 的标题）；无标题返回 -1。 */
   window.gsTopHeadingIndex = function(){
     var hs = document.querySelectorAll('#content h1,#content h2,#content h3,#content h4,#content h5,#content h6');
@@ -383,8 +410,8 @@ class PreviewHost(
     /** R33：预览页「切换文档」浮层点选某文档后回传其 id。 */
     var onSwitchDocById: (String) -> Unit = {}
 
-    /** 滚动回调（供 P2-2 双向同步；由调用方轮询 [currentScrollY] 后触发）。 */
-    var scrollListener: ((Float) -> Unit)? = null
+    /** 滚动事件回调（R59 事件化：预览页 JS scroll 监听经桥推送，替代宿主轮询）。 */
+    var scrollListener: ((ScrollSync.PreviewScroll) -> Unit)? = null
 
     private var shellKey: String? = null
     private var pending: String? = null
@@ -424,6 +451,23 @@ class PreviewHost(
             @JavascriptInterface
             fun switchDoc(id: String) {
                 webView.post { onSwitchDocById(id) }
+            }
+
+            /**
+             * R59 滚动事件推送：预览页 JS scroll 监听（rAF 节流）回传
+             * {y, top, frac}，解析后投递到 UI 线程的 scrollListener。
+             */
+            @JavascriptInterface
+            fun onScroll(json: String) {
+                val info = runCatching {
+                    val o = org.json.JSONObject(json)
+                    ScrollSync.PreviewScroll(
+                        y = o.optDouble("y", 0.0).toFloat(),
+                        topIndex = o.optInt("top", -1),
+                        frac = o.optDouble("frac", 0.0).toFloat(),
+                    )
+                }.getOrNull() ?: return
+                webView.post { scrollListener?.invoke(info) }
             }
         }, "gscratchpad")
         webView.webViewClient = object : WebViewClient() {
@@ -493,6 +537,11 @@ class PreviewHost(
 
     fun scrollToHeading(index: Int) {
         webView.evaluateJavascript("window.gsScrollToHeading && window.gsScrollToHeading($index)", null)
+    }
+
+    /** R59 无标题文档比例对齐：按 0..1 滚动比例定位预览。 */
+    fun scrollToFraction(f: Float) {
+        webView.evaluateJavascript("window.gsScrollToFraction && window.gsScrollToFraction($f)", null)
     }
 
     /** 打开预览页内大纲浮层（R24）：标题来自渲染结果，点条目跳转 + 点遮罩空白关闭。 */

@@ -3,8 +3,6 @@ package io.github.gscratchpad.platform
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -14,7 +12,6 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -25,8 +22,9 @@ import kotlin.math.roundToInt
  * - MainActivity：同页切换（关闭编辑器 WebView、显示本视图，无 Activity 跳转）。
  *
  * 顶栏与编辑器 #bar 对齐：56 dp 高、1 px 分隔线、44 dp 触摸区图标（见 [PanelIconView]）。
- * 滚动同步沿用「预览滚动 → 编辑器跳行」单向：同页切换时编辑器 WebView 虽仍在窗口内但不可见，
- * 轮询它的 topLine 只会拿到旧值并把预览拽回顶部（R20 缺陷根因），故不在此做 editor→preview 推送。
+ * 滚动同步沿用「预览滚动 → 编辑器跳行」单向（R59：经 PreviewHost 的 JS scroll 事件推送，
+ * 不再轮询；编辑器→预览方向由 MainActivity 门控，同页预览期间不转发，
+ * 避免隐藏编辑器的滚动把预览拽回旧位置——R20 缺陷根因）。
  */
 class PreviewScreen(
     context: Context,
@@ -50,20 +48,6 @@ class PreviewScreen(
     private var pdfDark = false
     private var content = ""
     private var title = ""
-    private var lastScrollY = -1f
-
-    private val handler = Handler(Looper.getMainLooper())
-    private val syncTick = object : Runnable {
-        override fun run() {
-            host.currentScrollY { y ->
-                if (lastScrollY >= 0f && abs(y - lastScrollY) > 6f) {
-                    ScrollSync.onPreviewScrolled(y)
-                }
-                lastScrollY = y
-            }
-            handler.postDelayed(this, SYNC_INTERVAL_MS)
-        }
-    }
 
     init {
         val prefs = context.getSharedPreferences("editor-prefs", Context.MODE_PRIVATE)
@@ -112,28 +96,22 @@ class PreviewScreen(
         this.content = content
         this.title = docTitle
         this.dark = isDark
-        // T1：切换文档后清零旧位置，避免 syncTick 拿上一篇的 lastScrollY 误判滚动、
-        // 也避免 gsRender 的 keep=window.scrollY 把新文档滚到旧位置（R20 同类缺陷）。
-        lastScrollY = -1f
         ScrollSync.detach(host)
         host.scrollTo(0f)
         paintBar()
         paintBackground()
+        // attach 同时把 PreviewHost 的滚动事件接到 ScrollSync（预览滚动 → 编辑器跳行）
         ScrollSync.attach(host, content)
         host.renderMarkdown(content, dark, fontSize, amoled)
-        resumeSync()
     }
 
-    /** 退出预览但保留 WebView 时暂停轮询，避免隐藏状态下空转。 */
+    /** 退出预览但保留 WebView 时摘掉事件监听，隐藏状态下不再驱动编辑器。 */
     fun pauseSync() {
-        handler.removeCallbacks(syncTick)
         ScrollSync.detach(host)
     }
 
-    fun resumeSync() {
-        handler.removeCallbacks(syncTick)
-        handler.postDelayed(syncTick, SYNC_INTERVAL_MS)
-    }
+    /** R59：同步为事件驱动，attach 即生效；保留空实现兼容宿主调用。 */
+    fun resumeSync() = Unit
 
     /** 宿主主题切换后调用：重绘顶栏与背景并重渲染正文。 */
     fun setDark(isDark: Boolean) {
@@ -201,14 +179,9 @@ class PreviewScreen(
         b.addView(icon(PanelIconView.Kind.CLOSE) { onClose() }.also { it.tint = fg })
     }
 
-    /** 释放渲染进程与同步轮询；宿主销毁或退出预览时调用。 */
+    /** 释放渲染进程与同步事件；宿主销毁或退出预览时调用。 */
     fun release() {
-        handler.removeCallbacks(syncTick)
         ScrollSync.detach(host)
         host.release()
-    }
-
-    companion object {
-        private const val SYNC_INTERVAL_MS = 600L
     }
 }

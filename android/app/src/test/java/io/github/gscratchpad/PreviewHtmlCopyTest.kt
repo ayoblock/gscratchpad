@@ -62,4 +62,13 @@ class PreviewHtmlCopyTest {
         assertFalse("pre 不得再作为 position:relative 的滚动锚点",
             shell.contains("pre { position:relative"))
     }
+
+    @Test
+    fun `R59 滚动事件推送与比例定位已入壳`() {
+        // scroll → rAF 节流 → 桥 onScroll({y, top, frac})，宿主侧不再轮询 currentScrollY
+        assertTrue("缺少滚动事件监听", shell.contains("addEventListener('scroll'"))
+        assertTrue("缺少 onScroll 桥调用", shell.contains("gscratchpad.onScroll("))
+        assertTrue("缺少 frac 计算", shell.contains("gsScrollToFraction"))
+        assertTrue("监听须为 passive", shell.contains("passive: true"))
+    }
 }

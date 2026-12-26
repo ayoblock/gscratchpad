@@ -386,15 +386,58 @@ window.NativeEditor = {
     return;
   },
 
-  /** 文档大纲：扫描全文标题行（1 MB 文档实测百毫秒级），供大纲面板与预览对齐使用。 */
+  /** 文档大纲：扫描全文标题行（1 MB 文档实测百毫秒级），供大纲面板与预览对齐使用。
+   *  R59：补 setext（下一行 === / --- 下划线式标题），与 Kotlin HeadingIndex 同规则，
+   *  否则含 setext 标题的文档会因两侧标题序数错位导致滚动同步系统性跳错。 */
   outline() {
     const doc = view.state.doc;
     const items = [];
-    for (let n = 1; n <= doc.lines; n += 1) {
+    const atx = /^(#{1,6})\s+(.*)$/;
+    const fenceMark = /^\s*(```|~~~)/;
+    const setextEq = /^\s*=+\s*$/;
+    const setextDash = /^\s*-+\s*$/;
+    const listMark = /^\s*(-|\*|\d+\.)\s/;
+    const thematicBreak = /^\s*(\*\s*){3,}$|^\s*(_\s*){3,}$/;
+    let inFence = false;
+    let fence = "";
+    // setext 判定依赖「上一行是段落文本」（CommonMark：下划线行紧贴段落才成立；
+    // 空行/列表/引用/标题/围栏/分割线之后，--- 是分割线而非 setext 下划线）
+    let paraStart = -1;
+    let paraPlain = false;
+    for (let n = 1; n <= doc.lines && items.length < 500; n += 1) {
       const text = doc.line(n).text;
-      const m = /^(#{1,6})\s+(.*)$/.exec(text);
-      if (m) items.push({ line: n, level: m[1].length, text: m[2].trim().slice(0, 80) });
-      if (items.length >= 500) break;
+      const fm = fenceMark.exec(text);
+      if (fm) {
+        if (!inFence) { inFence = true; fence = fm[1]; }
+        else if (text.trimStart().startsWith(fence)) inFence = false;
+        paraPlain = false;
+        continue;
+      }
+      if (inFence) { paraPlain = false; continue; }
+      const m = atx.exec(text);
+      if (m) {
+        items.push({ line: n, level: m[1].length, text: m[2].trim().slice(0, 80) });
+        paraPlain = false;
+        continue;
+      }
+      const t = text.trim();
+      if (!t || thematicBreak.test(text)) { paraPlain = false; continue; }
+      if (setextEq.test(text) && paraPlain) {
+        const p = doc.line(paraStart + 1);
+        items.push({ line: paraStart + 1, level: 1, text: p.text.trim().slice(0, 80) });
+        paraPlain = false;
+        continue;
+      }
+      if (setextDash.test(text) && paraPlain) {
+        const p = doc.line(paraStart + 1);
+        items.push({ line: paraStart + 1, level: 2, text: p.text.trim().slice(0, 80) });
+        paraPlain = false;
+        continue;
+      }
+      // 列表行 / 引用行 / 4 空格以上缩进（代码块）不是段落文本
+      if (listMark.test(text) || /^\s*>/.test(text) || /^\s{4,}/.test(text)) { paraPlain = false; continue; }
+      if (!paraPlain) paraStart = n - 1;
+      paraPlain = true;
     }
     return JSON.stringify(items);
   },
@@ -403,6 +446,14 @@ window.NativeEditor = {
   topLine() {
     const pos = view.lineBlockAtHeight(0).from;
     return view.state.doc.lineAt(pos).number;
+  },
+
+  /** R59 无标题文档比例对齐：按滚动比例定位编辑器（标题映射缺位时的兜底）。 */
+  scrollToFraction(f) {
+    const scroller = view.scrollDOM;
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    const v = Math.max(0, Math.min(1, Number(f) || 0));
+    scroller.scrollTop = max > 0 ? v * max : 0;
   },
 
   setPrefs(json) {
@@ -506,13 +557,39 @@ document.querySelectorAll("#bar button").forEach((btn) => {
   });
 });
 
-// 溢出菜单：低频动作全部走 runAction，与命令面板共用同一套动作 id
-document.querySelectorAll("#moremenu button").forEach((btn) => {
-  btn.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    closeMore();
-    runAction(btn.dataset.more);
+// 溢出菜单：条目由 Kotlin 下发（NativeEditor.setMoreMenu，EditorActions 单源），
+// 分组头 + 条目按钮；动作执行走 runAction，与命令面板共用同一套动作 id（R58）。
+let moreMenuCache = [];
+
+window.NativeEditor.setMoreMenu = (json) => {
+  try { moreMenuCache = JSON.parse(json) || []; } catch (e) { moreMenuCache = []; }
+  renderMoreMenu();
+};
+
+function renderMoreMenu() {
+  if (!moreMenu) return;
+  moreMenu.innerHTML = "";
+  moreMenuCache.forEach((group) => {
+    const head = document.createElement("div");
+    head.className = "menu-group";
+    head.textContent = group.group || "";
+    moreMenu.appendChild(head);
+    (group.items || []).forEach((item) => {
+      const btn = document.createElement("button");
+      btn.dataset.more = item.id;
+      btn.textContent = item.label || item.id;
+      moreMenu.appendChild(btn);
+    });
   });
+}
+
+// 事件委托：动态渲染的按钮统一在此分发（替代旧版逐按钮绑定）
+moreMenu.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button");
+  if (!btn || !btn.dataset.more) return;
+  ev.preventDefault();
+  closeMore();
+  runAction(btn.dataset.more);
 });
 
 // 点空白处收起溢出菜单（面板是绝对定位，不能依赖 fixed）
@@ -932,8 +1009,29 @@ document.querySelectorAll("#findbar button").forEach((btn) => {
 setInterval(() => {
   const sel = view.state.selection.main;
   const line = view.state.doc.lineAt(sel.head);
-  setStatus(`${view.state.doc.lines} 行 · ${view.state.doc.length} 字 · ${line.number}:${sel.head - line.from + 1}`);
+  // R59：光标状态改为「Ln, Col」格式前置，后接行数 / 字符数（原尾部 L:C 并入，不再重复显示）
+  setStatus(`Ln ${line.number}, Col ${sel.head - line.from + 1} · ${view.state.doc.lines} 行 · ${view.state.doc.length} 字`);
 }, 800);
+
+// ---------------------------------------------------------------- 分屏滚动同步（R59 事件化）
+// scroller 滚动 → rAF 节流 → 桥回传「顶端行号 + 总行数」，替代 600ms 轮询的主驱动：
+// 滚动后一帧内即推送（旧轮询平均延迟 ~300ms），空闲零开销（无轮询空转）。
+let scrollEmitPending = false;
+function emitScrollInfo() {
+  scrollEmitPending = false;
+  if (!view) return;
+  try {
+    const pos = view.lineBlockAtHeight(0).from;
+    const line = view.state.doc.lineAt(pos).number;
+    bridge()?.onScrollInfo?.(JSON.stringify({ line, lines: view.state.doc.lines }));
+  } catch (_) { /* 布局未就绪时忽略，下一次滚动事件会再推 */ }
+}
+view.scrollDOM.addEventListener("scroll", () => {
+  if (!scrollEmitPending) {
+    scrollEmitPending = true;
+    requestAnimationFrame(emitScrollInfo);
+  }
+}, { passive: true });
 
 // ---------------------------------------------------------------- 覆盖层（命令面板 / 大纲 / 设置）
 const paletteEl = document.getElementById("palette");
@@ -1221,6 +1319,10 @@ window.NativeEditor.selfCheckEdit = () => {
   out.cursorRestore = view.state.selection.main.anchor === 6;
   window.NativeEditor.restoreCursor({ a: 999999, h: 999999, s: 0 });
   out.cursorClamp = view.state.selection.main.head === view.state.doc.length;
+  // R58：溢出菜单由 Kotlin 下发渲染——断言分组数与条目数（文档 5 + 插入 2 + 视图与设置 4）
+  out.moreMenu = document.querySelectorAll("#moremenu .menu-group").length === 3 &&
+    document.querySelectorAll("#moremenu button").length === 11 &&
+    !document.querySelector('#moremenu button[data-more="fold"]');
   window.NativeEditor.setSelection(0, 0);
   setTimeout(() => {
     const tb = document.getElementById("toolbar");

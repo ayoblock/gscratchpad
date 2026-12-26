@@ -88,4 +88,36 @@ class EditorAssetTest {
     fun 文档装载不进入撤销历史() {
         assertTrue("setDoc 必须标注 addToHistory=false", assetHtml().contains("addToHistory"))
     }
+
+    @Test
+    fun R58更多菜单由Kotlin下发且模板不再硬编码() {
+        val html = assetHtml()
+        assertTrue("缺少溢出菜单容器", html.contains("id=\"moremenu\""))
+        assertTrue("缺少菜单下发桥 setMoreMenu", html.contains("setMoreMenu"))
+        assertTrue("缺少分组渲染样式 menu-group", html.contains("menu-group"))
+        // 模板里不应再有硬编码条目按钮（旧版 14 项）；动态渲染由 dataset.more 驱动，
+        // selfCheck 的选择器字符串含 data-more="fold"，故只断言「不存在硬编码 <button data-more=」
+        assertFalse("模板仍硬编码旧菜单条目按钮", html.contains("<button data-more="))
+    }
+
+    @Test
+    fun R59滚动事件推送与比例定位已入包() {
+        val html = assetHtml()
+        // 滚动事件推送：scroller scroll 监听 + 桥回传 {line, lines}
+        assertTrue("缺少滚动事件监听", html.contains("addEventListener(\"scroll\"") || html.contains("addEventListener('scroll'"))
+        assertTrue("缺少 onScrollInfo 桥调用", html.contains("onScrollInfo"))
+        // 无标题兜底：按比例定位编辑器
+        assertTrue("缺少 scrollToFraction", html.contains("scrollToFraction"))
+        // 状态栏 Ln,Col 前置
+        assertTrue("状态栏缺少 Ln 前缀", html.contains("Ln "))
+        assertTrue("状态栏缺少 Col 前缀", html.contains("Col "))
+    }
+
+    @Test
+    fun R59大纲支持setext标题() {
+        val html = assetHtml()
+        // minify 会混淆局部变量名，断言幸存的正则字面量（等号 / 短横下划线行）
+        assertTrue("outline 缺少 setext 等号下划线识别", html.contains("/^\\s*=+\\s*$/"))
+        assertTrue("outline 缺少 setext 短横下划线识别", html.contains("/^\\s*-+\\s*$/"))
+    }
 }

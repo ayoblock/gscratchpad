@@ -425,7 +425,6 @@ class MainActivity : ComponentActivity() {
     private var splitPreviewHost: io.github.gscratchpad.platform.PreviewHost? = null
     private var splitOn = false
     private var splitRenderAt = 0L
-    private var splitSyncJob: kotlinx.coroutines.Job? = null
 
     // ---- 同页预览（编辑器 ↔ 预览在 panel 子窗口内互斥切换，无 Activity 跳转）
     private var previewScreen: io.github.gscratchpad.platform.PreviewScreen? = null
@@ -469,6 +468,14 @@ class MainActivity : ComponentActivity() {
         val host = io.github.gscratchpad.platform.EditorHost(view)
         editorHost = host
         io.github.gscratchpad.platform.ScrollSync.editor = host
+        // R59：编辑器滚动事件推送（CM scroller scroll → rAF 节流 → 桥 onScrollInfo）。
+        // 只在分屏且非同页预览时转发给 ScrollSync：同页预览下编辑器隐藏，
+        // 推送会把预览拽回隐藏编辑器的旧位置（R20 同类缺陷）。
+        host.onEditorScroll = { line, lines ->
+            if (splitOn && !previewOpen) {
+                io.github.gscratchpad.platform.ScrollSync.onEditorScrollEvent(line, lines)
+            }
+        }
         editorAttachedAt = android.os.SystemClock.elapsedRealtime()
         host.onReady = {
             android.util.Log.d(
@@ -929,11 +936,9 @@ class MainActivity : ComponentActivity() {
                 io.github.gscratchpad.platform.ScrollSync.attach(it, editorLatest.ifEmpty { text.value })
                 it.renderMarkdown(editorLatest.ifEmpty { text.value }, dark.value)
             }
-            startSplitSync()
             android.util.Log.d("Gscratchpad", "split on auto=$auto")
             toast("已开启分屏预览")
         } else {
-            stopSplitSync()
             splitPreviewHost?.let {
                 io.github.gscratchpad.platform.ScrollSync.detach(it)
                 it.release()
@@ -946,28 +951,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startSplitSync() {
-        splitSyncJob?.cancel()
-        splitSyncJob = lifecycleScope.launch {
-            var lastY = -1f
-            while (true) {
-                kotlinx.coroutines.delay(600)
-                val p = splitPreviewHost ?: break
-                p.currentScrollY { y ->
-                    if (lastY >= 0f && kotlin.math.abs(y - lastY) > 6f) {
-                        io.github.gscratchpad.platform.ScrollSync.onPreviewScrolled(y)
-                    }
-                    lastY = y
-                }
-                io.github.gscratchpad.platform.ScrollSync.pullFromEditor()
-            }
-        }
-    }
-
-    private fun stopSplitSync() {
-        splitSyncJob?.cancel()
-        splitSyncJob = null
-    }
+    // R59：startSplitSync/stopSplitSync 删除——滚动同步事件化
+    // （EditorHost.onScrollInfo + PreviewHost.onScroll 直推 ScrollSync），无轮询循环。
 
     // ---------------------------------------------------------------- 同页预览（编辑器 ↔ 预览互斥切换）
 
@@ -1018,8 +1003,8 @@ class MainActivity : ComponentActivity() {
             // 编辑器与分屏预览让位：横排容器里只有预览视图占位
             editorView?.visibility = android.view.View.GONE
             splitPreviewView?.visibility = android.view.View.GONE
-            // 分屏同步会在隐藏的 WebView 上继续 pullFromEditor，进入预览时停掉
-            if (splitOn) stopSplitSync()
+            // R59：编辑器→预览推送由 onEditorScroll 接线处的 (splitOn && !previewOpen) 门控，
+            // 进入同页预览后自动关闭，隐藏编辑器的滚动不会把预览拽回旧位置（R20）
             screen.visibility = android.view.View.VISIBLE
             screen.show(editorLatest, doc.title, dark.value)
             // R33：进预览时下发文档列表，浮层点开前 onOpenDocs 还会再刷新一次
@@ -1046,17 +1031,18 @@ class MainActivity : ComponentActivity() {
                 io.github.gscratchpad.platform.ScrollSync.attach(it, editorLatest)
                 it.renderMarkdown(editorLatest, dark.value)
             }
-            startSplitSync()
         }
         editorView?.requestFocus()
     }
 
-    /** 双栏时编辑器改动 → 预览重渲染（800 ms 节流，避免每次按键重排整篇）。 */
+    /** 双栏时编辑器改动 → 预览重渲染（800 ms 节流，避免每次按键重排整篇）。
+     *  R59：重渲染前同步刷新标题索引——分屏编辑会增删标题，不刷新则双向映射按旧表跳错章节。 */
     private fun scheduleSplitRender() {
         if (!splitOn) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - splitRenderAt < 800) return
         splitRenderAt = now
+        io.github.gscratchpad.platform.ScrollSync.refreshHeadings(editorLatest)
         splitPreviewHost?.renderMarkdown(editorLatest, dark.value)
     }
 
@@ -1495,7 +1481,6 @@ class MainActivity : ComponentActivity() {
             runCatching { windowManager?.removeViewImmediate(panel) }
         }
         panelAdded = false
-        stopSplitSync()
         previewScreen?.release()
         previewScreen = null
         previewOpen = false

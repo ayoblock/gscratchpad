@@ -97,6 +97,11 @@ class EditorHost(private val webView: WebView) {
     var onPrefsChanged: (String) -> Unit = {}
     /** R52：选区变化回传（JSON：from/to/empty/text/line/column）。 */
     var onSelectionChanged: (String) -> Unit = {}
+    /**
+     * R59 编辑器滚动事件（CM scroller scroll → rAF 节流 → 桥 onScrollInfo）：
+     * (顶端行号, 总行数)。分屏滚动同步的编辑器→预览方向主驱动。
+     */
+    var onEditorScroll: (Int, Int) -> Unit = { _, _ -> }
 
     private val assetLoader: WebViewAssetLoader = WebViewAssetLoader.Builder()
         .addPathHandler("/static/", WebViewAssetLoader.AssetsPathHandler(webView.context))
@@ -205,6 +210,16 @@ class EditorHost(private val webView: WebView) {
                 @JavascriptInterface
                 fun onSelection(json: String) {
                     webView.post { this@EditorHost.onSelectionChanged(json) }
+                }
+
+                /** R59：编辑器滚动事件推送 {line, lines}，投递到 UI 线程。 */
+                @JavascriptInterface
+                fun onScrollInfo(json: String) {
+                    val parsed = runCatching {
+                        val o = JSONObject(json)
+                        o.optInt("line", -1) to o.optInt("lines", 0)
+                    }.getOrNull() ?: return
+                    webView.post { this@EditorHost.onEditorScroll(parsed.first, parsed.second) }
                 }
 
                 @JavascriptInterface
@@ -352,6 +367,18 @@ class EditorHost(private val webView: WebView) {
         }
     }
 
+    /** 总行数（R59 无标题文档比例对齐用）。 */
+    fun lineCount(onResult: (Int) -> Unit) {
+        webView.evaluateJavascript("window.NativeEditor.lineCount ? window.NativeEditor.lineCount() : 0") { value ->
+            webView.post { onResult(value?.toIntOrNull() ?: 0) }
+        }
+    }
+
+    /** R59 无标题文档比例对齐：按 0..1 滚动比例定位编辑器（标题映射缺位时的兜底）。 */
+    fun scrollToFraction(f: Float) {
+        webView.evaluateJavascript("window.NativeEditor.scrollToFraction($f)", null)
+    }
+
     /** 阅读偏好（字号/行高/折行）热替换。 */
     fun setPrefs(fontSize: Int, lineHeight: Float, wrap: Boolean, fontFamily: String = "sans") {
         val json = "{\"fontSize\":$fontSize,\"lineHeight\":$lineHeight,\"wrap\":$wrap," +
@@ -372,6 +399,16 @@ class EditorHost(private val webView: WebView) {
             )
         }
         webView.evaluateJavascript("window.NativeEditor.setActions(${JSONObject.quote(arr.toString())})", null)
+        // R58：「更多」溢出菜单同样由 Kotlin 下发渲染，页内不再硬编码条目。
+        val menuArr = org.json.JSONArray()
+        EditorActions.menuGroups().forEach { group ->
+            val items = org.json.JSONArray()
+            group.items.forEach { item ->
+                items.put(JSONObject().put("id", item.id).put("label", item.menu))
+            }
+            menuArr.put(JSONObject().put("group", group.title).put("items", items))
+        }
+        webView.evaluateJavascript("window.NativeEditor.setMoreMenu(${JSONObject.quote(menuArr.toString())})", null)
     }
 
     fun openPalette() {
