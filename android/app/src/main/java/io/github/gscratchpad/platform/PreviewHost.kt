@@ -57,12 +57,16 @@ object PreviewHtml {
   pre { position:static; margin:0; background:${if (dark) (if (amoled) "#0a0a0a" else "#161b22") else "#f6f8fa"}; padding:12px; overflow:auto; border-radius:6px; }
   code { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.92em; }
   /* T2 代码块 Copy 按钮：右上角、小号、跟随主题，不遮挡首行代码（pre 右侧留白） */
-  .gs-copy { position:absolute; top:6px; right:6px; z-index:2;
-    font: 11px/1 -apple-system, sans-serif; padding:4px 8px; border-radius:5px; cursor:pointer;
+  .gs-copy { font: 11px/1 -apple-system, sans-serif; padding:4px 8px; border-radius:5px; cursor:pointer;
     border:1px solid $border; color:$foreground; background:${if (dark) "#262b31" else "#eef1f4"};
     opacity:0.75; }
   .gs-copy:active { opacity:1; }
-  pre { padding-right:64px; }
+  /* 换行开关按下态（块内自动换行生效中）：反色提示 */
+  .gs-copy.gs-on { opacity:1; background:$foreground; color:$background; }
+  /* 按钮排：代码块两枚（换行+复制），引用块一枚（复制）；挂在不滚动的 wrapper 上，横滚不跟随 */
+  .gs-btnrow { position:absolute; top:6px; right:6px; z-index:2; display:flex; gap:4px; }
+  pre { padding-right:118px; }
+  .gs-quotewrap > blockquote { padding-right:70px; }
   table { border-collapse: collapse; }
   th, td { border:1px solid $border; padding:6px 10px; }
   h1,h2,h3,h4,h5,h6 { line-height:1.25; margin:1.2em 0 0.6em; }
@@ -165,36 +169,78 @@ $mermaid
     mermaid.run().catch(function(){});
   }
 
-  /** T2：给围栏代码块加 Copy 按钮。mermaid 已被 renderMermaid 换成 div，此处仅命中真实 pre>code。
+  /** T2 + 预览块工具条：代码块（换行开关 + 复制）、引用块（复制，纯文本）。
+   *  mermaid 已被 renderMermaid 换成 div，此处仅命中真实 pre>code。
    *  幂等：content.innerHTML 每次全量重建，旧按钮随之销毁，不会叠加。 */
-  function addCopyButtons(){
+  function addBlockButtons(){
     var pres = document.querySelectorAll('#content pre');
     for (var i=0;i<pres.length;i++){
-      var pre = pres[i];
-      var code = pre.querySelector('code');
-      if (!code) continue;
-      var btn = document.createElement('button');
-      btn.className = 'gs-copy';
-      btn.type = 'button';
-      btn.textContent = '复制';
-      btn.setAttribute('aria-label','复制代码');
-      btn.addEventListener('click', function(ev){
-        ev.preventDefault();
-        try {
-          window.gscratchpad && window.gscratchpad.copyText(code.textContent || '');
-          var b = ev.currentTarget;
-          b.textContent = '已复制';
-          setTimeout(function(){ b.textContent = '复制'; }, 1200);
-        } catch(e){}
-      });
-      // R39：pre 是 overflow:auto 滚动容器，按钮若挂在 pre 内会随代码横滚跑进正文。
-      // 用不滚动的 wrapper 包住 pre，按钮挂 wrapper 上 → 永远固定在代码框右上角。
-      var wrap = document.createElement('div');
-      wrap.className = 'gs-codewrap';
-      if (pre.parentNode) pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
-      wrap.appendChild(btn);
+      // IIFE 逐块绑定：var 循环闭包会把所有按钮都绑到最后一块（原 T2 潜在坑）
+      (function(pre){
+        var code = pre.querySelector('code');
+        if (!code) return;
+        // R39：pre 是 overflow:auto 滚动容器，按钮若挂在 pre 内会随代码横滚跑进正文。
+        // 用不滚动的 wrapper 包住 pre，按钮排挂 wrapper 上 → 永远固定在代码框右上角。
+        var wrap = document.createElement('div');
+        wrap.className = 'gs-codewrap';
+        if (pre.parentNode) pre.parentNode.insertBefore(wrap, pre);
+        wrap.appendChild(pre);
+        var row = document.createElement('div');
+        row.className = 'gs-btnrow';
+        // 换行开关：white-space pre ↔ pre-wrap（块内自动换行，长行折行不横滚）
+        var wb = document.createElement('button');
+        wb.className = 'gs-copy';
+        wb.type = 'button';
+        wb.textContent = '换行';
+        wb.setAttribute('aria-label','代码块自动换行开关');
+        wb.addEventListener('click', function(ev){
+          ev.preventDefault();
+          var on = pre.style.whiteSpace === 'pre-wrap';
+          pre.style.whiteSpace = on ? '' : 'pre-wrap';
+          ev.currentTarget.classList.toggle('gs-on', !on);
+        });
+        row.appendChild(wb);
+        row.appendChild(mkCopyBtn('复制代码', function(){ return code.textContent || ''; }));
+        wrap.appendChild(row);
+      })(pres[i]);
     }
+    var quotes = document.querySelectorAll('#content blockquote');
+    for (var j=0;j<quotes.length;j++){
+      (function(q){
+        var qwrap = document.createElement('div');
+        qwrap.className = 'gs-quotewrap';
+        if (q.parentNode) q.parentNode.insertBefore(qwrap, q);
+        qwrap.appendChild(q);
+        var qrow = document.createElement('div');
+        qrow.className = 'gs-btnrow';
+        // 复制纯文本（渲染文本，无 > 前缀）；嵌套引用先摘除，避免外层重复包含内层内容
+        qrow.appendChild(mkCopyBtn('复制引用', function(){
+          var c = q.cloneNode(true);
+          var nq = c.querySelectorAll('blockquote');
+          for (var k=0;k<nq.length;k++) nq[k].parentNode.removeChild(nq[k]);
+          return c.textContent || '';
+        }));
+        qwrap.appendChild(qrow);
+      })(quotes[j]);
+    }
+  }
+
+  function mkCopyBtn(aria, textOf){
+    var btn = document.createElement('button');
+    btn.className = 'gs-copy';
+    btn.type = 'button';
+    btn.textContent = '复制';
+    btn.setAttribute('aria-label', aria);
+    btn.addEventListener('click', function(ev){
+      ev.preventDefault();
+      try {
+        window.gscratchpad && window.gscratchpad.copyText(textOf() || '');
+        var b = ev.currentTarget;
+        b.textContent = '已复制';
+        setTimeout(function(){ b.textContent = '复制'; }, 1200);
+      } catch(e){}
+    });
+    return btn;
   }
 
   window.gsRender = function(source){
@@ -215,7 +261,7 @@ $mermaid
     hs.forEach(function(h, i){ h.id = 'h' + i; });
     renderMath();
     renderMermaid();
-    addCopyButtons();
+    addBlockButtons();
     window.scrollTo(0, keep);
     postReady();
   };

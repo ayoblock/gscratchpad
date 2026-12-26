@@ -18,7 +18,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("WebKit", "6.0")
 
-from gi.repository import Adw, GLib, GObject, Gtk, WebKit  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, GObject, Gtk, WebKit  # noqa: E402
 
 from . import formats, markdown_render, paths  # noqa: E402
 
@@ -125,6 +125,74 @@ class PreviewPane(Gtk.Box):
 
     # ------------------------------------------------------------------ 内部
 
+    # 预览块工具条（代码块 / 引用块右上角悬浮按钮）：
+    # - 代码块：「换行」= 块内自动换行开关（white-space pre ↔ pre-wrap，长行折行不横滚）+「复制」；
+    # - 引用块：仅「复制」（引用块本身自动换行，无换行按钮）；复制均为无格式纯文本，
+    #   经 UserContentManager 消息回 Python 侧 Gdk.Clipboard（比 WebKit 内置 clipboard API 稳）。
+    # mermaid 的 pre 会被运行时替换成 div，跳过 language-mermaid；脚本幂等
+    # （__gsBlockTools 门闩 + closest('.gs-blockwrap') 跳过已处理块）。
+    _BLOCK_TOOLBAR_JS = (
+        "(function(){"
+        "if(window.__gsBlockTools)return;window.__gsBlockTools=true;"
+        "function mkbtn(label){var b=document.createElement('button');"
+        "b.type='button';b.className='gs-blk-btn';b.textContent=label;return b;}"
+        "function wrapAround(el){var w=document.createElement('div');"
+        "w.className='gs-blockwrap';"
+        "if(el.parentNode)el.parentNode.insertBefore(w,el);w.appendChild(el);"
+        "var bar=document.createElement('div');bar.className='gs-blockbtns';"
+        "w.appendChild(bar);return bar;}"
+        "function copyVia(el,text,btn){"
+        "try{window.webkit.messageHandlers.blockcopy.postMessage("
+        "JSON.stringify({text:text||''}));"
+        "var b=btn;b.textContent='已复制';"
+        "setTimeout(function(){b.textContent='复制';},1200);}catch(e){}}"
+        "function plainText(node){var c=node.cloneNode(true);"
+        "var nq=c.querySelectorAll('blockquote');"
+        "for(var j=0;j<nq.length;j++)nq[j].parentNode.removeChild(nq[j]);"
+        "return c.textContent||'';}"
+        "function enhance(){"
+        "var pres=document.querySelectorAll('pre');"
+        "for(var i=0;i<pres.length;i++){var pre=pres[i];"
+        "if(pre.closest('.gs-blockwrap'))continue;"
+        "var code=pre.querySelector('code');"
+        "if(!code)continue;"
+        "if(/mermaid/.test(code.className||''))continue;"
+        "var bar=wrapAround(pre);"
+        "var wb=mkbtn('换行');"
+        "(function(p){wb.addEventListener('click',function(ev){ev.stopPropagation();"
+        "var on=p.style.whiteSpace==='pre-wrap';"
+        "p.style.whiteSpace=on?'':'pre-wrap';"
+        "ev.currentTarget.classList.toggle('gs-blk-on',!on);});})(pre);"
+        "bar.appendChild(wb);"
+        "var cb=mkbtn('复制');"
+        "(function(c,b){cb.addEventListener('click',function(ev){ev.stopPropagation();"
+        "copyVia(c,c.textContent||'',ev.currentTarget);});})(code,cb);"
+        "bar.appendChild(cb);}"
+        "var qs=document.querySelectorAll('blockquote');"
+        "for(var k=0;k<qs.length;k++){var q=qs[k];"
+        "if(q.closest('.gs-blockwrap'))continue;"
+        "var bar2=wrapAround(q);"
+        "var cb2=mkbtn('复制');"
+        "(function(n,b){cb2.addEventListener('click',function(ev){ev.stopPropagation();"
+        "copyVia(n,plainText(n),ev.currentTarget);});})(q,cb2);"
+        "bar2.appendChild(cb2);}}"
+        "function boot(){enhance();"
+        "window.addEventListener('load',enhance);"
+        "setTimeout(enhance,600);setTimeout(enhance,1500);}"
+        "boot();})();"
+    )
+
+    # 按钮样式：跟随预览页明暗 CSS 变量（--fg/--bg），半透明不抢眼
+    _BLOCK_TOOLBAR_CSS = (
+        ".gs-blockwrap{position:relative;}"
+        ".gs-blockbtns{position:absolute;top:6px;right:6px;display:flex;gap:4px;z-index:2;}"
+        ".gs-blk-btn{font:11px/1 sans-serif;padding:3px 8px;border-radius:5px;cursor:pointer;"
+        "border:1px solid var(--fg);background:var(--bg);color:var(--fg);opacity:.55;}"
+        ".gs-blk-btn.gs-blk-on{opacity:1;background:var(--fg);color:var(--bg);}"
+        ".gs-blockwrap > pre{padding-right:96px;}"
+        ".gs-blockwrap > blockquote{padding-right:70px;}"
+    )
+
     def _ensure_view(self) -> WebKit.WebView:
         if self._view is not None:
             return self._view
@@ -150,6 +218,27 @@ class PreviewPane(Gtk.Box):
                 self._SCROLL_REPORT_JS,
                 WebKit.UserContentInjectedFrames.ALL_FRAMES,
                 WebKit.UserScriptInjectionTime.END,
+                None,
+                None,
+            )
+        )
+        # 预览块工具条（代码块换行/复制、引用块复制）：每次加载结束时执行
+        manager.register_script_message_handler("blockcopy")
+        manager.connect("script-message-received::blockcopy", self._on_block_copy_message)
+        manager.add_script(
+            WebKit.UserScript.new(
+                self._BLOCK_TOOLBAR_JS,
+                WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit.UserScriptInjectionTime.END,
+                None,
+                None,
+            )
+        )
+        manager.add_style_sheet(
+            WebKit.UserStyleSheet.new(
+                self._BLOCK_TOOLBAR_CSS,
+                WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit.UserStyleLevel.USER,
                 None,
                 None,
             )
@@ -199,6 +288,24 @@ class PreviewPane(Gtk.Box):
         self._restore_scroll()
         self._apply_pending_heading()
         self.emit("rendered")
+
+    def _on_block_copy_message(self, _manager, value) -> None:
+        """预览块「复制」按钮回传：无格式纯文本 → 系统 Clipboard（text/plain）。"""
+        try:
+            payload = json.loads(value.to_string())
+        except Exception:  # noqa: BLE001 - 非法报文直接丢弃
+            return
+        text = payload.get("text")
+        if not isinstance(text, str) or not text:
+            return
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        clipboard = display.get_clipboard()
+        provider = Gdk.ContentProvider.new_for_bytes(
+            "text/plain;charset=utf-8", GLib.Bytes.new(text.encode("utf-8"))
+        )
+        clipboard.set_content(provider)
 
     def _on_scroll_message(self, _manager, value) -> None:
         """预览滚动上报（rAF 节流）：解包后交 scroll_listener（分屏同步）。

@@ -10,7 +10,7 @@ from pathlib import Path
 
 APP_ID = "io.github.gscratchpad.Gscratchpad"
 APP_NAME = "Inksolk"
-APP_VERSION = "1.18.38"
+APP_VERSION = "1.18.39"
 DATA_DIR_NAME = "gscratchpad"
 LEGACY_DATA_DIR_NAME = "gnome-scratchpad"
 
@@ -39,6 +39,10 @@ def assets_dir() -> Path:
 
 def recovery_dir() -> Path:
     return data_root() / "recovery"
+
+
+def versions_dir() -> Path:
+    return data_root() / "versions"
 
 
 def _vendor_candidates() -> list[Path]:
@@ -71,7 +75,7 @@ def vendor_js(name: str) -> Path:
 
 def ensure_layout() -> None:
     migrate_legacy_data_dir()
-    for directory in (data_root(), notes_dir(), assets_dir(), recovery_dir()):
+    for directory in (data_root(), notes_dir(), assets_dir(), recovery_dir(), versions_dir()):
         directory.mkdir(parents=True, exist_ok=True)
 
 

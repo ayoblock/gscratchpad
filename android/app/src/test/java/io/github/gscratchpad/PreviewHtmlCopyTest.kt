@@ -21,9 +21,32 @@ class PreviewHtmlCopyTest {
 
     @Test
     fun `注入函数遍历 pre code 并复制 textContent`() {
-        assertTrue(shell.contains("function addCopyButtons()"))
+        assertTrue(shell.contains("function addBlockButtons()"))
         assertTrue(shell.contains("querySelectorAll('#content pre')"))
         assertTrue(shell.contains("code.textContent"))
+    }
+
+    @Test
+    fun `代码块有换行开关且切换 pre-wrap`() {
+        assertTrue(shell.contains("wb.textContent = '换行'"))
+        assertTrue(shell.contains("whiteSpace = on ? '' : 'pre-wrap'"))
+        assertTrue(shell.contains("classList.toggle('gs-on'"))
+    }
+
+    @Test
+    fun `引用块只有复制按钮且为纯文本`() {
+        assertTrue(shell.contains("querySelectorAll('#content blockquote')"))
+        assertTrue(shell.contains("gs-quotewrap"))
+        assertTrue(shell.contains("复制引用"))
+        assertFalse("引用块不提供换行按钮（blockquote 本身自动换行）",
+            shell.contains("qwrap.appendChild(wb)"))
+    }
+
+    @Test
+    fun `循环闭包逐块 IIFE 绑定避免全部指向最后一块`() {
+        assertTrue(shell.contains("(function(pre){"))
+        assertTrue(shell.contains(")(pres[i]);"))
+        assertTrue(shell.contains(")(quotes[j]);"))
     }
 
     @Test
@@ -35,9 +58,9 @@ class PreviewHtmlCopyTest {
     @Test
     fun `注入发生在 mermaid 渲染之后从而跳过 mermaid 块`() {
         val renderMermaidAt = shell.indexOf("renderMermaid();")
-        val addCopyAt = shell.indexOf("addCopyButtons();")
-        assertTrue(renderMermaidAt >= 0 && addCopyAt >= 0)
-        assertTrue("addCopyButtons 必须在 renderMermaid 之后：mermaid 的 pre 已被换成 div", addCopyAt > renderMermaidAt)
+        val addBlockAt = shell.indexOf("addBlockButtons();")
+        assertTrue(renderMermaidAt >= 0 && addBlockAt >= 0)
+        assertTrue("addBlockButtons 必须在 renderMermaid 之后：mermaid 的 pre 已被换成 div", addBlockAt > renderMermaidAt)
     }
 
     @Test
@@ -58,9 +81,15 @@ class PreviewHtmlCopyTest {
         // 旧实现把 absolute 按钮挂在 pre（overflow:auto）内，横滚时按钮随代码跑进正文。
         assertTrue(shell.contains(".gs-codewrap { position:relative"))
         assertTrue(shell.contains("wrap.className = 'gs-codewrap'"))
-        assertTrue(shell.contains("wrap.appendChild(btn)"))
+        assertTrue(shell.contains("wrap.appendChild(row)"))
         assertFalse("pre 不得再作为 position:relative 的滚动锚点",
             shell.contains("pre { position:relative"))
+    }
+
+    @Test
+    fun `按钮排与换行按下态样式存在`() {
+        assertTrue(shell.contains(".gs-btnrow"))
+        assertTrue(shell.contains(".gs-copy.gs-on"))
     }
 
     @Test

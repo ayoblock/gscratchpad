@@ -210,6 +210,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._closed_docs: list = []
         self._folder_dialog = None  # 目录搜索/替换对话框（防 GC）
         self._compare_window = None  # 独立文档对比窗口（防 GC）
+        self._versions_dialog = None  # 版本历史弹框（防 GC）
         self._settings_dialog = None  # 独立设置弹框（防 GC）
         self.snippets: list[snippets.Snippet] = []
         self._snippet_actions: list[str] = []
@@ -784,6 +785,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 "工具",
                 [
                     Command("对比文档…", "win.compare", keywords="compare diff 对比 差异 文档"),
+                    Command("版本历史…", "win.versions", keywords="version history 版本 历史 快照 恢复 restore"),
                     Command("格式化排版", "win.format-doc", keywords="format 格式化 排版"),
                     Command("简体 → 繁体", "win.convert-s2t", keywords="convert 简繁 繁体"),
                     Command("繁体 → 简体", "win.convert-t2s", keywords="convert 简繁 简体"),
@@ -920,6 +922,75 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     def _on_compare_closed(self, _win) -> bool:
         self._compare_window = None
         return False
+
+    # ================================================================== 版本历史
+
+    def open_versions_history(self) -> None:
+        """打开当前文档的版本历史弹框（快照在手动保存时生成）。"""
+        from . import versions as _versions
+        from .versions_dialog import VersionDiffWindow, VersionsDialog
+
+        page = self._current_page()
+        if page is None:
+            return
+        items = _versions.list_versions(page.doc_id)
+        dlg = VersionsDialog(
+            doc_title=page.title or "未命名",
+            on_compare=self._on_version_compare,
+            on_restore=self._on_version_restore,
+        )
+        dlg.refresh(items)
+        self._versions_dialog = dlg
+        dlg.present(self)
+
+    def _on_version_compare(self, path) -> None:
+        """当前内容 ↔ 选中快照的双栏只读 diff。"""
+        from . import versions as _versions
+        from .versions_dialog import VersionDiffWindow
+
+        page = self._current_page()
+        if page is None:
+            return
+        try:
+            version_text = _versions.read_version(path)
+        except OSError as exc:
+            self.toast_overlay.add_toast(Adw.Toast(title=f"读取快照失败：{exc}", timeout=0))
+            return
+        win = VersionDiffWindow(
+            self,
+            left_text=page.snapshot_text(),
+            right_text=version_text,
+            left_label=f"当前（{page.title or '未命名'}）",
+            right_label=str(path.stem),
+        )
+        win.present()
+
+    def _on_version_restore(self, path, text: str | None) -> None:
+        """恢复快照到编辑器：恢复前先拍「恢复前」快照，再整篇替换并立即入库。"""
+        from . import versions as _versions
+
+        page = self._current_page()
+        if page is None:
+            return
+        if text is None:
+            self.toast_overlay.add_toast(
+                Adw.Toast(title="读取快照失败，未做任何改动", timeout=0)
+            )
+            return
+        _ext = {"md": "md", "html": "html"}.get(page.format, page.format)
+        try:
+            _versions.snapshot(page.doc_id, page.snapshot_text(), ext=_ext)
+        except OSError:
+            pass
+        page.buffer.set_text(text)
+        start = page.buffer.get_start_iter()
+        page.buffer.place_cursor(start)
+        self._save_page(page, wait=True)
+        self.toast_overlay.add_toast(
+            Adw.Toast(title="已恢复到所选版本，可继续编辑（恢复前的内容已另存为快照）", timeout=6)
+        )
+        if self._versions_dialog is not None:
+            self._versions_dialog.refresh(_versions.list_versions(page.doc_id))
 
     # ================================================================== 设置弹框
 
@@ -1076,6 +1147,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("fs-search", lambda *_: self.open_folder_search())
         add("fs-replace", lambda *_: self.open_folder_replace())
         add("compare", lambda *_: self.open_compare())
+        add("versions", lambda *_: self.open_versions_history())
         add("save-now", lambda *_: self.save_active_now())
         add("delete-doc", lambda *_: self.delete_current_document())
         add("purge-closed", lambda *_: self.purge_closed_documents())
@@ -2989,6 +3061,14 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     def _write_doc_to_file(self, page: EditorPage, path: Path, *, link: bool = False) -> None:
         """内容先落内部库（自动保存机制不受影响），再原子写到本机文件。"""
         self._save_page(page, wait=True)
+        # 手动保存版本快照：每次写盘前拍一份（内容同上次跳过，每文档保留上限见 versions.py）
+        from . import versions as _versions
+
+        _ext = {"md": "md", "html": "html"}.get(page.format, page.format)
+        try:
+            _versions.snapshot(page.doc_id, page.snapshot_text(), ext=_ext)
+        except OSError:
+            pass  # 快照失败不阻塞保存
         from .store import _atomic_write
 
         try:
@@ -3296,6 +3376,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._disk_baselines.pop(doc_id, None)
         self._cancel_timer(doc_id)
         assets.remove_assets(doc_id)
+        from . import versions as _versions
+
+        _versions.remove_doc(doc_id)
         self.store.delete_document(doc_id)
         if page is not None and page.tab is not None:
             self.tabview.close_page(page.tab)
@@ -3387,6 +3470,10 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if response != "purge":
             return
         report = self.store.purge_closed_documents(keep_ids=set(self._pages))
+        from . import versions as _versions
+
+        _known = {d.id for d in self.store.all_documents()}
+        _versions.sweep_missing(_known)
         self._rebuild_recent_menu()
         self._schedule_sidebar_refresh(0)
         title = f"已清除 {report.purged_docs} 篇已关闭笔记"

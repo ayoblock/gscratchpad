@@ -11,7 +11,7 @@
 | 编辑内核 | CodeMirror 6 单资产内联，WebView（CodeMirror 6 in WebView）承载；语法高亮、行号、源码折叠（markdown / brace / indent 策略）、中文输入法合成、查找替换（正则 / 大小写 / 仅选区 / 整批一步撤销）、撤销重做 |
 | 编辑交互 | Markdown 格式编辑栏（撤销/重做、H1–H3、加粗/斜体/删除线/高亮/行内代码、引用/无序/有序/待办、链接、代码块）；选区上下文浮栏（复制/剪切/粘贴/全选）；长按选词与自绘选择手柄；代码/数据格式按行号比例定位 |
 | 文档管理 | 主页最近/全部/文件夹三态列表；按打开时间排序；新建、重命名、删除、清除已关闭笔记（只删应用内记录，不动本机原文件）、清理孤儿文件与压缩数据库；弹出式文档列表切换（列当前文档同目录全部文档） |
-| 预览 | 编辑器 ↔ 预览同页互斥切换；markdown-it + KaTeX 公式 + Mermaid 流程图按需注入，净化非法协议与 frontmatter/HTML 注释；代码块一键复制；大纲浮层；PDF 打印导出（A4，可深色导出） |
+| 预览 | 编辑器 ↔ 预览同页互斥切换；markdown-it + KaTeX 公式 + Mermaid 流程图按需注入，净化非法协议与 frontmatter/HTML 注释；预览块工具条——代码块右上角「换行 / 复制」（换行 = 块内自动换行开关，复制 = 无格式纯文本）、引用块右上角「复制」（渲染纯文本，嵌套引用不重复计入）；大纲浮层；PDF 打印导出（A4，可深色导出） |
 | 分屏与滚动同步 | 平板双栏（`smallestScreenWidthDp ≥ 600` 自动开启）；分屏滚动同步事件化双向联动，标题锚点 + 无标题文档比例对齐兜底；底部编辑栏、状态栏显示 `Ln L, Col C · N 行 · M 字` |
 | 文件访问 | File 直读工作目录与打开文件（应用内逐级浏览真实目录，上级不越界）；绑定工作目录后新建/另存默认落入该目录；原子写回（fsync + 读回校验 + 原子换名）；SAF 另存中性 MIME 不改写后缀；云盘等位置 SAF 次入口；按扩展名白名单放行文档类后缀，二进制拒绝 |
 | 云与同步 | WebDAV 云备份与恢复（每设备独立 zip，恢复时从云端列表点选）；多端同步（打开应用时自动同步、手动立即同步；`(updated_at, device_id)` 新者胜、删除墓碑传播、双变冲突败者生成独立冲突文档）；口令加密存储 |
@@ -69,7 +69,7 @@ android/app/src/main/java/io/github/gscratchpad/
 |---|---|
 | 资源托管 | `WebViewAssetLoader`：`/static/` → assets 根；`/assets/` → `files/assets`（文档内图片） |
 | 壳层 | `PreviewHtml.buildShell(dark, needsMath, needsMermaid, ...)`：CSS + 按需注入 KaTeX / Mermaid + markdown-it，输出空壳 |
-| 渲染 | `window.gsRender(src)`：`md.render` → 标题补 `id=hN` → `renderMath()` → `renderMermaid()` → 注入代码块 Copy 按钮 → 通知原生 `ready` |
+| 渲染 | `window.gsRender(src)`：`md.render` → 标题补 `id=hN` → `renderMath()` → `renderMermaid()` → 注入预览块按钮 → 通知原生 `ready` |
 | 推送 | 原生 `evaluateJavascript("window.gsRender(" + JSONObject.quote(md) + ")")`，须 `webView.post { }` |
 | 滚动与大纲 | `ScrollSync` + `HeadingIndex`（ATX / Setext 标题，跳过围栏），事件化双向推送；`gsOpenOutline()` 标题浮层 |
 
