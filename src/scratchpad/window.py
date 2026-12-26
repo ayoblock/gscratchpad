@@ -17,7 +17,7 @@ gi.require_version("GtkSource", "5")
 gi.require_version("WebKit", "6.0")
 gi.require_version("GdkPixbuf", "2.0")
 
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from . import assets, formats, keymap, lineops, mdicons, paths, snippets  # noqa: E402
 from .dav_config import SyncManager  # noqa: E402
@@ -328,9 +328,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     # ================================================================== UI 构建
 
     def _build_ui(self) -> None:
-        self.toast_overlay = Adw.ToastOverlay()
-        self.set_content(self.toast_overlay)
-
+        # 1.18.42：弹框式 Adw.ToastOverlay 已移除，提示消息走底部状态栏
+        # （show_status / _status_msg）。
         # 外原生式布局（1.18.12）：Paned 提升为窗口根容器，侧栏为 start child
         # 占满窗口全高；顶栏 / Markdown 工具栏 / 正文 / 状态栏组成内容列作为
         # end child，侧栏开合时它们随内容区一起被挤压（区别于 1.18.9-1.18.11
@@ -338,7 +337,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.dock = Gtk.Paned(
             orientation=Gtk.Orientation.HORIZONTAL, css_classes=["dock-paned"]
         )
-        self.toast_overlay.set_child(self.dock)
+        self.set_content(self.dock)
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
 
         header = Adw.HeaderBar()
@@ -691,11 +690,37 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         self.save_icon = Gtk.Image(icon_name="object-select-symbolic", css_classes=["dim-label"])
         self.save_label = Gtk.Label(label="已保存", css_classes=["dim-label"])
+        # 状态栏瞬时消息（1.18.42）：替代弹框式 toast，常态空文本不占宽度
+        self._status_msg = Gtk.Label(
+            css_classes=["dim-label"], xalign=1,
+            ellipsize=Pango.EllipsizeMode.END, max_width_chars=48,
+        )
+        self._status_msg_timer: int | None = None
         spacer = Gtk.Box(hexpand=True)
         bar.append(spacer)
+        bar.append(self._status_msg)
         bar.append(self.save_icon)
         bar.append(self.save_label)
         return bar
+
+    def show_status(self, text: str, timeout: float = 4.0) -> None:
+        """提示消息显示在底部状态栏（替代弹框式 toast），timeout 秒后清除。"""
+        msg = getattr(self, "_status_msg", None)
+        if msg is None:
+            return  # 状态栏尚未构建（启动极早期），丢弃
+        msg.set_text(text)
+        msg.add_css_class("status-flash")
+        if self._status_msg_timer:
+            GLib.source_remove(self._status_msg_timer)
+        self._status_msg_timer = GLib.timeout_add(
+            int((timeout if timeout > 0 else 8.0) * 1000), self._clear_status_message
+        )
+
+    def _clear_status_message(self) -> bool:
+        self._status_msg_timer = None
+        self._status_msg.set_text("")
+        self._status_msg.remove_css_class("status-flash")
+        return False
 
     def _build_format_menu(self) -> Gio.Menu:
         menu = Gio.Menu()
@@ -954,7 +979,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         try:
             version_text = _versions.read_version(path)
         except OSError as exc:
-            self.toast_overlay.add_toast(Adw.Toast(title=f"读取快照失败：{exc}", timeout=0))
+            self.show_status(f"读取快照失败：{exc}", 0)
             return
         win = VersionDiffWindow(
             self,
@@ -973,9 +998,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if page is None:
             return
         if text is None:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title="读取快照失败，未做任何改动", timeout=0)
-            )
+            self.show_status("读取快照失败，未做任何改动", 0)
             return
         _ext = {"md": "md", "html": "html"}.get(page.format, page.format)
         try:
@@ -986,9 +1009,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         start = page.buffer.get_start_iter()
         page.buffer.place_cursor(start)
         self._save_page(page, wait=True)
-        self.toast_overlay.add_toast(
-            Adw.Toast(title="已恢复到所选版本，可继续编辑（恢复前的内容已另存为快照）", timeout=6)
-        )
+        self.show_status("已恢复到所选版本，可继续编辑（恢复前的内容已另存为快照）", 6)
         if self._versions_dialog is not None:
             self._versions_dialog.refresh(_versions.list_versions(page.doc_id))
 
@@ -1458,7 +1479,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             return
         if not page.view.has_focus():
             # 焦点在搜索框 / 侧栏时不插入，避免“按了快捷键却不知道写进哪里”
-            self.toast_overlay.add_toast(Adw.Toast(title="片段只在编辑区内插入：先点一下正文"))
+            self.show_status("片段只在编辑区内插入：先点一下正文")
             return
         page.insert_snippet(snippet.template)
 
@@ -1664,7 +1685,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
     def _on_page_request_toast(self, _page, text: str, _page_data) -> None:
         """编辑器工具的 toast 提示通道（如「已在选区内替换 N 处」）。"""
-        self.toast_overlay.add_toast(Adw.Toast(title=text, timeout=4))
+        self.show_status(text, 4)
 
     # ------------------------------------------------------------------ 标签页右键菜单（修订四十二）
 
@@ -1725,7 +1746,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         text = str(path) if full else str(path.parent)
         set_clipboard_utf8(text)
         label = "完整路径" if full else "目录路径"
-        self.toast_overlay.add_toast(Adw.Toast(title=f"已复制{label}：{text}", timeout=4))
+        self.show_status(f"已复制{label}：{text}", 4)
 
     # ---- 重新加载本地文件（右键菜单项，磁盘内容为准）
 
@@ -1752,9 +1773,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         try:
             text = _read_text_file(Path(linked))
         except (OSError, ValueError) as exc:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title=f"无法重新加载 {Path(linked).name}：{exc}", timeout=5)
-            )
+            self.show_status(f"无法重新加载 {Path(linked).name}：{exc}", 5)
             return
         baseline = self._disk_baselines.get(doc_id)
         unchanged = page.snapshot_text() == (
@@ -1796,9 +1815,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._disk_baselines[page.doc_id] = text
         self._save_page(page, wait=False)
         if announce:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title="已重新加载本地文件", timeout=4)
-            )
+            self.show_status("已重新加载本地文件", 4)
 
     def _on_page_edited(self, _page, page) -> None:
         self._cancel_timer(page.doc_id)
@@ -1893,8 +1910,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             return False
         if state.status == "error":
             self._set_save_ui("error", state.message)
-            toast = Adw.Toast(title=f"自动保存失败：{state.message}", timeout=0)
-            self.toast_overlay.add_toast(toast)
+            self.show_status(f"自动保存失败：{state.message}", 0)
         elif state.status == "saved":
             # 刚写入本机文件时，保留文件保存提示，不被自动保存状态覆盖
             if time.time() < self._file_save_banner_until:
@@ -2631,7 +2647,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             def done():
                 self._set_save_ui("saved", "已保存")
                 if err is not None:
-                    self.toast_overlay.add_toast(Adw.Toast(title=f"{label}失败：{err}", timeout=0))
+                    self.show_status(f"{label}失败：{err}", 0)
                     return False
                 if self._pages.get(page.doc_id) is not page:
                     return False  # 页面已关闭
@@ -2714,7 +2730,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 if err is not None:
                     buf.delete_mark(m_start)
                     buf.delete_mark(m_end)
-                    self.toast_overlay.add_toast(Adw.Toast(title=f"{label}失败：{err}", timeout=0))
+                    self.show_status(f"{label}失败：{err}", 0)
                     return False
                 page._folding.unfold_all()  # 折叠是物理移除，不展开替换会错位
                 on_done(page, result, (m_start, m_end))
@@ -2774,7 +2790,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         }.get(op)
         if op == "sort" and arg not in lineops.SORT_MODES:
             hint = f"未知排序方式：{arg}"
-        self.toast_overlay.add_toast(Adw.Toast(title=hint or "内容没有变化", timeout=3))
+        self.show_status(hint or "内容没有变化", 3)
 
     def format_current_doc(self) -> None:
         page = self._current_page()
@@ -2798,9 +2814,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         elif kind is None:
             kind = formatter.sniff_kind(page.snapshot_text())
         if kind is None:
-            self.toast_overlay.add_toast(Adw.Toast(
-                title="无法识别可格式化的语言（支持 JSON / XML / HTML / Python / Bash，"
-                      "需关联本机文件或内容可自动识别）", timeout=5))
+            self.show_status("无法识别可格式化的语言（支持 JSON / XML / HTML / Python / Bash，"
+                      "需关联本机文件或内容可自动识别）", 5)
             return
 
         def work(text):
@@ -2812,7 +2827,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             else:
                 self._replace_region(p, region, result)
             self._save_page(p)
-            self.toast_overlay.add_toast(Adw.Toast(title=f"已按 {kind.upper()} 排版", timeout=4))
+            self.show_status(f"已按 {kind.upper()} 排版", 4)
 
         self._run_tool_async_region(page, f"正在排版（{kind.upper()}）", work, done)
 
@@ -2824,8 +2839,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         opencc = shutil.which("opencc")
         if not opencc:
-            self.toast_overlay.add_toast(Adw.Toast(
-                title="未检测到 opencc，无法转换；请安装：sudo apt install opencc", timeout=0))
+            self.show_status("未检测到 opencc，无法转换；请安装：sudo apt install opencc", 0)
             return
         target = "繁体" if mode == "s2t" else "简体"
 
@@ -2845,7 +2859,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             else:
                 self._replace_region(p, region, result)
             self._save_page(p)
-            self.toast_overlay.add_toast(Adw.Toast(title=f"已转换为{target}", timeout=4))
+            self.show_status(f"已转换为{target}", 4)
 
         self._run_tool_async_region(page, f"正在转换为{target}", work, done)
 
@@ -2907,16 +2921,14 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             try:
                 text = _read_text_file(resolved)
             except (OSError, ValueError) as exc:
-                self.toast_overlay.add_toast(
-                    Adw.Toast(title=f"无法打开 {resolved.name}：{exc}", timeout=5)
-                )
+                self.show_status(f"无法打开 {resolved.name}：{exc}", 5)
                 continue
             fmt = formats.fmt_for_path(resolved)
             title = resolved.stem or resolved.name
             try:
                 doc = self.store.create_document(fmt, title=title)
             except RuntimeError as exc:
-                self.toast_overlay.add_toast(Adw.Toast(title=f"创建文档失败：{exc}", timeout=5))
+                self.show_status(f"创建文档失败：{exc}", 5)
                 continue
             saved = replace(doc, content=text, revision=doc.revision + 1)
             self.store.submit_save(saved, wait=True)
@@ -3025,12 +3037,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             self._apply_reloaded_text(page, text, announce=False)
             reloaded += 1
         if skipped:
-            self.toast_overlay.add_toast(
-                Adw.Toast(
-                    title=f"{skipped} 个标签在应用内有未保存的修改，未自动刷新，请手动核对",
-                    timeout=8,
-                )
-            )
+            self.show_status(f"{skipped} 个标签在应用内有未保存的修改，未自动刷新，请手动核对", 8)
         return reloaded, skipped
 
     def save_active_to_file(self) -> None:
@@ -3081,9 +3088,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         try:
             _atomic_write(path, page.snapshot_text().encode("utf-8"), mode=0o644)
         except OSError as exc:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title=f"保存失败：{exc}", timeout=0)
-            )
+            self.show_status(f"保存失败：{exc}", 0)
             self._set_save_ui("error", f"写入 {path.name} 失败")
             return
         # 磁盘已与编辑器一致：刷新基线，此后重载无需确认
@@ -3107,7 +3112,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._file_save_banner_until = time.time() + 3.0
         self._set_save_ui("saved", f"已保存到 {basename}")
         self.save_label.set_tooltip_text(str(path))
-        self.toast_overlay.add_toast(Adw.Toast(title=f"已保存到 {path}", timeout=5))
+        self.show_status(f"已保存到 {path}", 5)
 
     def _update_source_tooltip(self, page: EditorPage) -> None:
         linked = self.store.source_path_of(page.doc_id)
@@ -3128,16 +3133,12 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 try:
                     head = Path(raw).read_bytes()[:4096]
                 except OSError as exc:
-                    self.toast_overlay.add_toast(
-                        Adw.Toast(title=f"无法读取 {Path(raw).name}：{exc}", timeout=5)
-                    )
+                    self.show_status(f"无法读取 {Path(raw).name}：{exc}", 5)
                     continue
                 if b"\x00" not in head:
                     docs.append(raw)
                 else:
-                    self.toast_overlay.add_toast(
-                        Adw.Toast(title=f"不支持打开二进制文件 {Path(raw).name}", timeout=5)
-                    )
+                    self.show_status(f"不支持打开二进制文件 {Path(raw).name}", 5)
         if images:
             self.import_images(images)
         if docs:
@@ -3168,7 +3169,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 try:
                     rel, name = assets.import_image(page.doc_id, path)
                 except (OSError, ValueError) as exc:
-                    self.toast_overlay.add_toast(Adw.Toast(title=f"导入图片失败：{exc}"))
+                    self.show_status(f"导入图片失败：{exc}")
                     continue
             imported.append((rel, name))
         if not imported:
@@ -3210,7 +3211,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if page is None:
             return
         if page.format != "md":
-            self.toast_overlay.add_toast(Adw.Toast(title="仅 Markdown 文档支持 PDF 导出"))
+            self.show_status("仅 Markdown 文档支持 PDF 导出")
             return
         from . import pdfexport
 
@@ -3241,17 +3242,17 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         )
 
     def _pdf_fallback_notice(self, reason: str) -> bool:
-        self.toast_overlay.add_toast(Adw.Toast(title=reason, timeout=6))
+        self.show_status(reason, 6)
         return False
 
     def _pdf_done(self, path: str) -> bool:
         self._set_save_ui("saved", "已保存")
-        self.toast_overlay.add_toast(Adw.Toast(title=f"已导出：{path}", timeout=5))
+        self.show_status(f"已导出：{path}", 5)
         return False
 
     def _pdf_error(self, message: str) -> bool:
         self._set_save_ui("saved", "已保存")
-        self.toast_overlay.add_toast(Adw.Toast(title=f"PDF 导出失败：{message}", timeout=0))
+        self.show_status(f"PDF 导出失败：{message}", 0)
         return False
 
     # ================================================================== 已关闭/删除
@@ -3272,21 +3273,14 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             if doc is None:
                 pass
             elif page.dirty:
-                self.toast_overlay.add_toast(
-                    Adw.Toast(
-                        title=f"「{doc_title}」正在编辑：外部追加已入库，请核对",
-                        timeout=6,
-                    )
-                )
+                self.show_status(f"「{doc_title}」正在编辑：外部追加已入库，请核对", 6)
             else:
                 page.load_document(doc.id, doc.title, doc.format, doc.content, doc.revision)
                 if page.tab is not None:
                     page.tab.set_title(doc.title or "未命名")
                     page.tab.set_tooltip(doc.title or "未命名")
         verb = "新建" if created else "已追加到"
-        self.toast_overlay.add_toast(
-            Adw.Toast(title=f"{verb}笔记「{doc_title}」", timeout=4)
-        )
+        self.show_status(f"{verb}笔记「{doc_title}」", 4)
         self._schedule_sidebar_refresh()
 
     def open_document(self, doc_id: str) -> EditorPage | None:
@@ -3298,9 +3292,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 return page
         doc = self.store.get(doc_id)
         if doc is None:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title="该笔记已不存在（可能被删除）", timeout=4)
-            )
+            self.show_status("该笔记已不存在（可能被删除）", 4)
             return None
         self.store.set_state(doc_id, "open")
         index = min(self.tabview.get_n_pages(), doc.sort_index)
@@ -3439,24 +3431,17 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     def toggle_sidebar_autohide(self) -> None:
         enabled = self.store.get_meta("sidebar_autohide", "1") == "1"
         self.store.set_meta("sidebar_autohide", "0" if enabled else "1", wait=True)
-        self.toast_overlay.add_toast(
-            Adw.Toast(
-                title=f"选中笔记后自动隐藏侧栏：{'已关闭' if enabled else '已开启'}",
-                timeout=3,
-            )
-        )
+        self.show_status(f"选中笔记后自动隐藏侧栏：{'已关闭' if enabled else '已开启'}", 3)
 
     def purge_closed_documents(self) -> None:
         """批量永久删除 state='closed' 的笔记（先确认，再走写线程单事务）。"""
         docs = self.store.closed_documents()
         if not docs:
-            self.toast_overlay.add_toast(Adw.Toast(title="没有已关闭的笔记", timeout=3))
+            self.show_status("没有已关闭的笔记", 3)
             return
         targets = [d for d in docs if d.id not in self._pages]
         if not targets:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title="已关闭的笔记都在标签中打开，未删除", timeout=4)
-            )
+            self.show_status("已关闭的笔记都在标签中打开，未删除", 4)
             return
         total = sum(len(d.content.encode("utf-8")) for d in targets)
         body = (
@@ -3486,7 +3471,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         title = f"已清除 {report.purged_docs} 篇已关闭笔记"
         if report.errors:
             title += f"（{len(report.errors)} 项文件未删除）"
-        self.toast_overlay.add_toast(Adw.Toast(title=title, timeout=5))
+        self.show_status(title, 5)
 
     def run_maintenance(self) -> None:
         """清理孤儿文件 + VACUUM。先扫描出计数与体积，确认后才动数据目录。"""
@@ -3506,9 +3491,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             items.append(f"失效映射 {scan.stale_meta} 条")
         reclaimable = scan.db_free_bytes >= 256 * 1024
         if not items and not reclaimable:
-            self.toast_overlay.add_toast(
-                Adw.Toast(title="数据目录已无需要清理的内容", timeout=3)
-            )
+            self.show_status("数据目录已无需要清理的内容", 3)
             return
 
         lines: list[str] = []
@@ -3550,7 +3533,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             )
         if report.errors:
             title += f"；{len(report.errors)} 项未完成"
-        self.toast_overlay.add_toast(Adw.Toast(title=title, timeout=6))
+        self.show_status(title, 6)
 
     # ================================================================== 快捷键说明
 
@@ -3667,7 +3650,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     def _on_cloud_status(self, text: str) -> None:
         """云同步状态回调（工作线程内触发）→ 主线程 toast + 标题栏同步按钮 tooltip。"""
         def show() -> bool:
-            self.toast_overlay.add_toast(Adw.Toast(title=text, timeout=5))
+            self.show_status(text, 5)
             if getattr(self, "sync_button", None) is not None:
                 self.sync_button.set_tooltip_text(f"同步：{text}")
             return False

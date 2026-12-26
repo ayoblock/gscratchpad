@@ -87,11 +87,11 @@ class SidebarTest:
         self.out["not_floating"] = not w.sidebar_frame.has_css_class("sidebar-float")
         self.out["outline_inline"] = w.outline_frame.has_css_class("outline-inline")
         self.out["outline_not_floating"] = not w.outline_frame.has_css_class("sidebar-float")
-        # dock 是窗口根（toast_overlay 的直接子件）；
+        # dock 是窗口根（1.18.42 起 ToastOverlay 已移除，dock 直接 set_content）；
         # header / 状态栏位于 dock 内（祖先链经 Paned）；大纲栏在 EditorPage 内，
         # 与侧栏分处不同 Paned 分支，不再覆盖侧栏。
         self.out["dock_is_window_root"] = (
-            w.dock.get_parent() is w.toast_overlay
+            w.dock.get_root() is w
         )
         self.out["header_inside_dock"] = w._header.get_ancestor(Gtk.Paned) is w.dock
         self.out["status_inside_dock"] = (

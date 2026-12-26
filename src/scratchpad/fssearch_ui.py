@@ -790,7 +790,5 @@ class FolderReplaceDialog(_FolderDialog):
         self.status.set_text("\n".join(parts))
         self.apply_button.set_sensitive(False)
         self._plan = None
-        self.window.toast_overlay.add_toast(
-            Adw.Toast(title=f"替换完成：{len(result.changed)} 个文件 / {result.replacements} 处", timeout=6)
-        )
+        self.window.show_status(f"替换完成：{len(result.changed)} 个文件 / {result.replacements} 处", 6)
         return False

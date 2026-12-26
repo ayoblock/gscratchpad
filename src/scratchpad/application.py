@@ -291,6 +291,10 @@ window.dark .sidebar-dock { background: #2c2c2a; }
 .settings-focus-highlight {
   background: alpha(@accent_color, 0.22);
 }
+/* 1.18.42：状态栏瞬时消息（替代弹框式 toast） */
+label.status-flash {
+  color: @accent_color;
+}
 
 /* 1.18.38 压缩标题栏左右图标间距：Yaru 给 headerbar 按钮默认 min-width 34px，
    收至 30px、去左右 padding，配合 window.py 把 start/end Box spacing 收到 0。
@@ -407,9 +411,7 @@ class ScratchpadApp(Adw.Application):
         for uri in remote_uris:
             # 只支持本地文件：open_file_paths 走的是 Path 语义
             print(f"gscratchpad: 跳过非本地文件 {uri}", file=sys.stderr)
-            window.toast_overlay.add_toast(
-                Adw.Toast(title=f"只能打开本机文件：{uri}", timeout=5)
-            )
+            window.show_status(f"只能打开本机文件：{uri}", 5)
         # 文件全都打不开（路径无效 / 非本地）时，别留下一个空窗口
         window.ensure_placeholder_tab()
 
@@ -478,9 +480,7 @@ class ScratchpadApp(Adw.Application):
         except CaptureError as exc:
             # action 无返回值通道：失败只能 toast（窗口存在时）+ stderr
             if self.window is not None:
-                self.window.toast_overlay.add_toast(
-                    Adw.Toast(title=f"捕获失败：{exc}", timeout=6)
-                )
+                self.window.show_status(f"捕获失败：{exc}", 6)
             print(f"gscratchpad: capture 失败（exit {exc.code}）：{exc}", file=sys.stderr)
             return
         if self.window is not None:

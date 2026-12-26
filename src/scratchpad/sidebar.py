@@ -587,12 +587,12 @@ class Sidebar(OutlineViewMixin, Gtk.Box):
             name = _clean_name(entry.get_text())
             self.store.create_folder(name)
         except ValueError as exc:
-            self.window.toast_overlay.add_toast(Adw.Toast(title=str(exc), timeout=4))
+            self.window.show_status(str(exc), 4)
             return
         self._expanded_folders.add(name)
         self.refresh_folders()
         self.refresh_notes()
-        self.window.toast_overlay.add_toast(Adw.Toast(title=f"已创建文件夹「{name}」", timeout=3))
+        self.window.show_status(f"已创建文件夹「{name}」", 3)
 
     def rename_folder_prompt(self, old: str) -> None:
         entry = Gtk.Entry(text=old, activates_default=True)
@@ -611,7 +611,7 @@ class Sidebar(OutlineViewMixin, Gtk.Box):
         try:
             new = _clean_name(entry.get_text())
         except ValueError as exc:
-            self.window.toast_overlay.add_toast(Adw.Toast(title=str(exc), timeout=4))
+            self.window.show_status(str(exc), 4)
             return
         if new == old:
             return
@@ -646,9 +646,7 @@ class Sidebar(OutlineViewMixin, Gtk.Box):
         self.refresh_folders()
         self.refresh_notes()
         target = f"「{folder}」" if folder else "「未归档」"
-        self.window.toast_overlay.add_toast(
-            Adw.Toast(title=f"已移动到{target}", timeout=3)
-        )
+        self.window.show_status(f"已移动到{target}", 3)
 
     # ------------------------------------------------------------------ 笔记右键菜单
 
@@ -722,7 +720,7 @@ class Sidebar(OutlineViewMixin, Gtk.Box):
             try:
                 target = _clean_name(entry.get_text())
             except ValueError as exc:
-                self.window.toast_overlay.add_toast(Adw.Toast(title=str(exc), timeout=4))
+                self.window.show_status(str(exc), 4)
                 return
             self.store.create_folder(target)
         self._expanded_folders.add(target)
@@ -873,14 +871,12 @@ class Sidebar(OutlineViewMixin, Gtk.Box):
         try:
             Gio.AppInfo.launch_default_for_uri(target.as_uri(), None)
         except GLib.Error as exc:
-            self.window.toast_overlay.add_toast(
-                Adw.Toast(title=f"无法打开文件管理器：{exc.message}", timeout=4)
-            )
+            self.window.show_status(f"无法打开文件管理器：{exc.message}", 4)
 
     def _copy_to_clipboard(self, text: str) -> None:
         if not set_clipboard_utf8(text):
             return
-        self.window.toast_overlay.add_toast(Adw.Toast(title="已复制", timeout=2))
+        self.window.show_status("已复制", 2)
 
     def _on_view_changed(self, stack, _param) -> None:
         if stack.get_visible_child_name() == VIEW_DISK:
