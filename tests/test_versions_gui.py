@@ -120,13 +120,12 @@ class VersionsGuiTest:
         self.out["js_has_wrap_toggle"] = "pre-wrap" in PreviewPane._BLOCK_TOOLBAR_JS
         self.out["js_skips_mermaid"] = "/mermaid/.test" in PreviewPane._BLOCK_TOOLBAR_JS
         self.out["js_quote_copy_only"] = "querySelectorAll('blockquote')" in PreviewPane._BLOCK_TOOLBAR_JS
-        # 1.18.40：工具条改为文档流内块上方按钮排（悬浮式会遮挡代码/引用内容）
-        self.out["bar_in_flow"] = (
-            "position:absolute" not in PreviewPane._BLOCK_TOOLBAR_CSS
-            and "display:flex" in PreviewPane._BLOCK_TOOLBAR_CSS
-        )
-        self.out["bar_above_block"] = (
-            "w.appendChild(bar);w.appendChild(el);" in PreviewPane._BLOCK_TOOLBAR_JS
+        # 1.18.41：按钮排回到块内右上角悬浮，靠块的 padding-top 让出按钮带
+        # （pre 横向滚动时垂直 padding 全宽恒定，按钮不压内容）
+        self.out["bar_in_block"] = (
+            "position:absolute" in PreviewPane._BLOCK_TOOLBAR_CSS
+            and "padding-top" in PreviewPane._BLOCK_TOOLBAR_CSS
+            and ".gs-blockwrap{position:relative;}" in PreviewPane._BLOCK_TOOLBAR_CSS
         )
         self.out["css_vars_follow_theme"] = "var(--fg)" in PreviewPane._BLOCK_TOOLBAR_CSS
         src = PreviewPane._ensure_view.__doc__ or ""

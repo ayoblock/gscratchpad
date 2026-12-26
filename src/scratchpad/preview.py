@@ -125,7 +125,7 @@ class PreviewPane(Gtk.Box):
 
     # ------------------------------------------------------------------ 内部
 
-    # 预览块工具条（代码块 / 引用块上方右对齐按钮排）：
+    # 预览块工具条（代码块 / 引用块块内右上角悬浮按钮排）：
     # - 代码块：「换行」= 块内自动换行开关（white-space pre ↔ pre-wrap，长行折行不横滚）+「复制」；
     # - 引用块：仅「复制」（引用块本身自动换行，无换行按钮）；复制均为无格式纯文本，
     #   经 UserContentManager 消息回 Python 侧 Gdk.Clipboard（比 WebKit 内置 clipboard API 稳）。
@@ -186,13 +186,16 @@ class PreviewPane(Gtk.Box):
     )
 
     # 按钮样式：跟随预览页明暗 CSS 变量（--fg/--bg），半透明不抢眼。
-    # 工具条在文档流内、位于块上方右对齐（非绝对定位）——悬浮式按钮会压在
-    # 代码块横向内容 / 引用块长行文字底下，无法用 padding 预留可视右缘空间。
+    # 按钮排悬浮在块内右上角，块内容加 padding-top 让出顶部按钮带
+    # （pre 横向滚动时垂直 padding 在整个滚动宽度上恒定保留，不会露底）。
     _BLOCK_TOOLBAR_CSS = (
-        ".gs-blockbtns{display:flex;justify-content:flex-end;gap:4px;margin-bottom:4px;}"
+        ".gs-blockwrap{position:relative;}"
+        ".gs-blockbtns{position:absolute;top:6px;right:6px;display:flex;gap:4px;z-index:2;}"
         ".gs-blk-btn{font:11px/1 sans-serif;padding:3px 8px;border-radius:5px;cursor:pointer;"
         "border:1px solid var(--fg);background:var(--bg);color:var(--fg);opacity:.55;}"
         ".gs-blk-btn.gs-blk-on{opacity:1;background:var(--fg);color:var(--bg);}"
+        ".gs-blockwrap > pre{padding-top:34px !important;}"
+        ".gs-blockwrap > blockquote{padding-top:30px !important;}"
     )
 
     def _ensure_view(self) -> WebKit.WebView:

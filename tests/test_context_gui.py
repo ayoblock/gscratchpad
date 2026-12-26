@@ -119,9 +119,20 @@ class ContextTest:
 
         extra = self.page.view.get_extra_menu()
         self.out["extra_menu_set"] = extra is not None
-        # 5 项：复制为其它编码、行操作、格式化排版、简→繁、繁→简
-        # （1.18.27 移除「折叠当前区块」，折叠仅走 gutter 箭头）
-        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 5
+        # 6 项：复制为其它编码、行操作、历史版本（1.18.41 新增，行操作下方）、
+        # 格式化排版、简→繁、繁→简（1.18.27 移除「折叠当前区块」）
+        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 6
+        if extra is not None:
+            labels = []
+            for i in range(extra.get_n_items()):
+                it = extra.iterate_item_attributes(i)
+                while it.next():
+                    if it.get_name() == "label":
+                        labels.append(it.get_value().unpack())
+            self.out["versions_after_lineops"] = (
+                "历史版本" in labels
+                and labels.index("历史版本") == labels.index("行操作") + 1
+            )
         self.s1_convert_selection()
         return False
 

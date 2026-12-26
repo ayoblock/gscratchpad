@@ -155,7 +155,7 @@ class LineOpsTest:
 
         # 右键菜单核对（1.18.27 移除「折叠当前区块」后为 5 项）
         extra = self.page.view.get_extra_menu()
-        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 5
+        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 6
         ops_sub = self._submenu(extra, "行操作") if extra is not None else None
         sort_sub = self._submenu(ops_sub, "行排序") if ops_sub is not None else None
         self.out["context_has_lineops"] = ops_sub is not None
