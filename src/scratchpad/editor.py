@@ -14,11 +14,15 @@ gi.require_version("GtkSource", "5")
 from gi.repository import Adw, Gdk, GLib, Gio, GObject, Gtk, GtkSource  # noqa: E402
 
 from .preview import PreviewPane  # noqa: E402
+from .sidebar import OutlinePanel  # noqa: E402
 from .folding import FoldEngine, FoldGutter  # noqa: E402
 from .clipboard import set_clipboard_encoded, set_clipboard_utf8  # noqa: E402
-from . import columnedit  # noqa: E402
+from . import lineops  # noqa: E402
 from . import escapecodec  # noqa: E402
+from . import outline as outline_mod  # noqa: E402
+from . import scrollsync  # noqa: E402
 from . import snippets  # noqa: E402
+from . import formats  # noqa: E402
 
 MODE_SOURCE = "source"
 MODE_SPLIT = "split"
@@ -40,73 +44,28 @@ def writing_target_width(viewport_w: int, pct: int) -> int:
     return min(target, viewport_w)
 
 
-def paragraph_bounds(lines: list[str], idx: int) -> tuple[int, int]:
-    """光标所在第 idx 行（0 基）所属段落的行区间 [start, end)，0 基左闭右开。
+def line_dim_bounds(lines: list[str], idx: int) -> tuple[int, int]:
+    """行遮罩：仅光标所在第 idx 行（0 基）保持清晰，其余所有行都遮罩。
 
-    段落规则：空行分隔；标题行（# 开头）自成一段；围栏代码块（``` / ~~~）
-    整块算一段（含开合围栏行）；其余按连续非空行聚段。idx 越界时钳制到首/末行。
+    返回清晰行的行区间 [start, end)（0 基左闭右开），恒为 (idx, idx + 1)。
+    idx 越界时钳制到首/末行；空文档返回 (0, 0)。
     """
     n = len(lines)
     if n == 0:
         return (0, 0)
     idx = max(0, min(idx, n - 1))
+    return (idx, idx + 1)
 
-    # 逐行标记围栏块归属：进入后直到闭合行（含）都算围栏内
-    in_fence = [False] * n
-    fence_open = False
-    marker = ""
-    for i, raw in enumerate(lines):
-        s = raw.lstrip()
-        if not fence_open and (s.startswith("```") or s.startswith("~~~")):
-            fence_open = True
-            marker = s[:3]
-            in_fence[i] = True
-        elif fence_open:
-            in_fence[i] = True
-            if s.startswith(marker):
-                fence_open = False
 
-    if in_fence[idx]:
-        start = idx
-        while start > 0 and in_fence[start - 1]:
-            start -= 1
-        end = idx + 1
-        while end < n and in_fence[end]:
-            end += 1
-        return (start, end)
-
-    if not lines[idx].strip():
-        return (idx, idx + 1)          # 空行自成一段（只遮罩它自己）
-
-    if lines[idx].lstrip().startswith("#"):
-        return (idx, idx + 1)          # 标题行自成一段
-
-    def plain(i: int) -> bool:
-        if not lines[i].strip() or in_fence[i]:
-            return False
-        return not lines[i].lstrip().startswith("#")
-
-    start = idx
-    while start > 0 and plain(start - 1):
-        start -= 1
-    end = idx + 1
-    while end < n and plain(end):
-        end += 1
-    return (start, end)
+# 旧名兼容：历史按空行聚段，现语义已改为按行遮罩
+paragraph_bounds = line_dim_bounds
 
 # 关联本机文件时的扩展名 → GtkSource 语言 id（用于语法高亮与折叠）
+# 由 formats 注册表派生，保证「格式判定」与「高亮语言」单一事实来源
 LANG_BY_EXT = {
-    ".py": "python", ".pyw": "python",
-    ".json": "json",
-    ".xml": "xml", ".svg": "xml", ".plist": "xml",
-    ".html": "html", ".htm": "html",
-    ".css": "css", ".js": "js", ".ts": "typescript",
-    ".sh": "sh", ".bash": "sh", ".zsh": "sh",
-    ".yaml": "yaml", ".yml": "yaml", ".toml": "toml",
-    ".c": "c", ".h": "c", ".cpp": "cpp", ".rs": "rust", ".go": "go",
-    ".java": "java", ".sql": "sql", ".ini": "ini", ".cfg": "ini", ".conf": "ini",
-    ".md": "markdown", ".markdown": "markdown", ".mkd": "markdown",
-    ".csv": "csv", ".log": "", ".tex": "latex",
+    ext: formats.lang_for_format(fmt)
+    for ext, fmt in formats.EXT_TO_FORMAT.items()
+    if formats.lang_for_format(fmt)
 }
 
 
@@ -116,12 +75,21 @@ class EditorPage(Gtk.Box):
     __gsignals__ = {
         "edited": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "stats-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # 光标移动（行 / 列变化）：状态栏 Ln,Col 用
+        "cursor-moved": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # 编辑器工具向窗口 toast 通道发提示（如「已在选区内替换 N 处」）
         "request-toast": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
-    def __init__(self) -> None:
+    def __init__(self, window=None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
+
+        self.window = window
+        # 页内大纲（方案 B）：折叠态按标签独立，宽度由窗口全局统一记忆
+        self._outline_collapsed: set[tuple] = set()
+        self.outline_panel = OutlinePanel(window) if window is not None else None
+        self.outline_frame: Gtk.Box | None = None
+        self.outline_paned: Gtk.Paned | None = None
 
         self.doc_id: str = ""
         self.title: str = "未命名"
@@ -136,9 +104,16 @@ class EditorPage(Gtk.Box):
         self.buffer = GtkSource.Buffer()
         self.buffer.connect("changed", self._on_buffer_changed)
         self.view = GtkSource.View.new_with_buffer(self.buffer)
-        self.view.set_wrap_mode(Gtk.WrapMode.WORD)
+        # 自动换行默认 WORD_CHAR（修订六十，1.18.7）：WORD 模式下无断点的长串
+        # （URL / 路径 / 列提取与前后缀操作后的无空格内容）整词放不下也不折，
+        # 表现为「列操作后自动换行失效」；WORD_CHAR 词边界优先、仅对放不下的
+        # 长串回退到字符折行，普通文本观感与 WORD 一致。开 / 关入口在窗口层
+        # win.wrap-mode（关 = WrapMode.NONE）。
+        self.view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.view.set_show_line_numbers(True)
-        self.view.set_highlight_current_line(False)
+        # 当前行高亮：默认开（GtkSourceView 内置，颜色取样式方案 current-line），
+        # 偏好在窗口层 win.highlight-current-line（建页经 _apply_typewriter_state 应用）
+        self.view.set_highlight_current_line(True)
         self.view.set_left_margin(18)
         self.view.set_right_margin(18)
         self.view.set_top_margin(14)
@@ -185,12 +160,13 @@ class EditorPage(Gtk.Box):
         self._typewriter_yalign = 33     # 光标行目标位置（视口百分比，50=居中）
         self._tw_retries = 0             # 布局校验未完成时的补滚计数
 
-        # ---- 段落遮罩：当前段落以外的文本叠 TextTag 褪色蒙版（变灰退后）。
+        # ---- 行遮罩：当前行以外的文本叠 TextTag 褪色蒙版（变灰退后）。
         # 用主题前景色降不透明度：亮主题深字变浅、暗主题浅字变暗，都是「向
         # 背景退去」的观感（等效于遮罩，不是真模糊——GTK4 无法对字形做高斯
         # 模糊，评估结论见 TEST_REPORT 修订三十一前评估）。tag 优先级高于
-        # 语法高亮，遮罩段落整体褪色是预期行为。颜色在 set_scheme 时按当前
+        # 语法高亮，遮罩行整体褪色是预期行为。颜色在 set_scheme 时按当前
         # 主题重算（构造时 style context 可能还没拿到主题色）。
+        # 动作名 win.paragraph-dim / meta paragraph_dim / tag 名保留兼容。
         self._dim_on = False
         self._dim_idle: int | None = None
         self._dim_sig: tuple[int, int] | None = None
@@ -222,7 +198,19 @@ class EditorPage(Gtk.Box):
         self._folding = FoldEngine(self.buffer, self.view, self._fold_renderer)
         self._fold_renderer.bind(self._folding)
         self._folding.on_fold_changed = lambda: self.emit("stats-changed")
-        self.view.get_gutter(Gtk.TextWindowType.LEFT).insert(self._fold_renderer, 30)
+        # 优先级 -35：小于内置行号渲染器的 -30（LINES），升序从左到右，
+        # 保证箭头列在行号左侧。
+        left_gutter = self.view.get_gutter(Gtk.TextWindowType.LEFT)
+        left_gutter.insert(self._fold_renderer, -35)
+        # 行号改为左对齐 + 收窄 xpad：内置行号渲染器按最大行号位数预留宽度且
+        # 默认右对齐，长文档下短行号靠右会在箭头与行号之间留下大段空白（截图问题）。
+        # 左对齐使行号紧贴箭头列，间距恒定 ~6px，与文档行数无关。
+        child = left_gutter.get_first_child()
+        while child is not None:
+            if isinstance(child, GtkSource.GutterRenderer) and child is not self._fold_renderer:
+                child.set_property("xalign", 0.0)
+                child.set_property("xpad", 2)
+            child = child.get_next_sibling()
 
         self._build_search_bar()
 
@@ -243,14 +231,70 @@ class EditorPage(Gtk.Box):
         self.preview_box.append(self._preview_pad_right)
         self.preview_box.connect("notify::width", self._on_source_width_changed)
 
-        # ---- 布局：搜索栏在顶部，下方分屏
+        # ---- 布局：搜索栏在顶部，下方 [页内大纲 | (源码/预览)] 可拖拽分栏
         self.append(self.search_bar)
+
+        # ---- 分屏滚动同步（1.18.30）：映射与防拉扯判定在 scrollsync.py，
+        # 这里只接线。标题锚点缓存由 refresh_preview（split 模式）重建；
+        # 折叠活动期间行号映射失真，同步跳过（has_folds）。
+        # _scroll_sync_on 由窗口级开关控制（底部栏「同步」按钮），关闭时
+        # 双向滚动同步与光标驱动预览跟随一并停用（1.18.33 Q1 拍板）。
+        self._scroll_sync_on = True
+        self._sync_headings: list = []
+        self._src_echo = scrollsync.EchoSuppress()
+        self._prev_echo = scrollsync.EchoSuppress()
+        self._sync_idle: int | None = None
+        self._cursor_sync_idle: int | None = None
+        self._vadj = self.source_scroller.get_vadjustment()
+        self._vadj.connect("value-changed", self._on_src_scrolled)
+        self.preview.scroll_listener = self._on_preview_scrolled
+        self.preview.connect("rendered", self._on_preview_rendered)
 
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=460, hexpand=True, vexpand=True)
         self.paned.set_start_child(self.source_box)
         self.paned.set_end_child(self.preview_box)
-        self.append(self.paned)
+
+        if self.outline_panel is not None:
+            self.outline_frame = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL,
+                css_classes=["outline-inline"],
+            )
+            self.outline_frame.set_size_request(160, -1)
+            self.outline_frame.append(self.outline_panel)
+            width = int(getattr(window, "_outline_width", 240) or 240)
+            self._outline_target = width
+            self._outline_pending_width = width
+            self._outline_retries = 0
+            self._outline_ready = False  # 真实宽度分配前不把 position 当用户拖拽
+            self._outline_animating = False
+            self._outline_tick_id = None
+            self._outline_token = 0
+            # 初始 position 按窗口默认宽减去大纲宽给一个合理值：若从 0 起
+            # （大纲在 end child 占满窗口），正文首帧只有 1px，写作模式会按
+            # 该错误宽度缓存 size_request，之后真实宽度到来也未重算。
+            win_w = window.get_default_size()[0] if window is not None else 1000
+            if win_w <= 0:
+                win_w = 1000
+            self.outline_paned = Gtk.Paned(
+                orientation=Gtk.Orientation.HORIZONTAL,
+                position=max(0, win_w - width),
+                hexpand=True,
+                vexpand=True,
+                css_classes=["outline-paned"],
+            )
+            # 大纲在右侧（end child）：position = 总宽 - 大纲宽，正文在左随窗口伸缩
+            self.outline_paned.set_start_child(self.paned)
+            self.outline_paned.set_end_child(self.outline_frame)
+            self.outline_paned.set_resize_end_child(False)
+            self.outline_paned.set_shrink_end_child(False)
+            self.outline_paned.connect("notify::position", self._on_outline_width_changed)
+            self.outline_paned.connect("notify::width", self._on_outline_paned_width)
+            self.append(self.outline_paned)
+        else:
+            self.outline_paned = None
+            self.append(self.paned)
         self._preview_timer: int | None = None
+        self._scroll_anim_id: int | None = None
         self.set_mode(MODE_SOURCE, initial=True)
 
     # ------------------------------------------------------------------ 文档
@@ -262,6 +306,12 @@ class EditorPage(Gtk.Box):
         self.revision = revision
         self.dirty = False
         self.buffer.set_text(content)
+        # set_text 会把 insert mark 留在文末：无存档游标时（新文档 / 首次打开）
+        # 光标停在最底部，渲染完成钩子的光标跟随会把预览拉到文档末尾
+        # （1.18.32 修复「打开文档预览跳到底」）。有存档时 _restore_cursor
+        # 随后覆盖此位置。
+        start = self.buffer.get_start_iter()
+        self.buffer.place_cursor(start)
         self._folding.reset()
         self._apply_language()
 
@@ -301,6 +351,7 @@ class EditorPage(Gtk.Box):
     def set_format(self, fmt: str) -> None:
         if fmt != self.format:
             self.format = fmt
+            self._lang_id = ""  # 手动切换格式后以 format 为准，避免旧关联路径的高亮残留
             self.dirty = True
             self.emit("edited")
         self._apply_language()
@@ -309,16 +360,12 @@ class EditorPage(Gtk.Box):
 
     def _apply_language(self) -> None:
         manager = GtkSource.LanguageManager.get_default()
-        lang = None
-        if self._lang_id:
-            lang = manager.get_language(self._lang_id)
-        if lang is None and self.format == "md":
-            lang = manager.get_language("markdown")
-        elif lang is None and self.format == "html":
-            lang = manager.get_language("html")
+        # 路径推断优先，未关联路径时按文档 format 兜底（新建/切换格式也高亮）
+        lang_id = self._lang_id or formats.lang_for_format(self.format)
+        lang = manager.get_language(lang_id) if lang_id else None
         self.buffer.set_language(lang)
         # 折叠策略与语法高亮保持一致
-        self._folding.set_language(self._lang_id or ("markdown" if (lang is not None and self.format == "md") else ""))
+        self._folding.set_language(lang_id if lang is not None else "")
 
     def set_language_for_path(self, path: str) -> None:
         """打开本机文件后按扩展名设置语法高亮（同时影响折叠策略）。"""
@@ -406,6 +453,165 @@ class EditorPage(Gtk.Box):
         # 可见性切换后的首次宽度分配不触发 notify::width（实测），需补一次重算
         self._kick_writing_apply()
 
+    # ------------------------------------------------------------------ 页内大纲栏
+
+    # 与 window 外侧栏 dock 相同的 180ms ease-out 位移动画
+    _OUTLINE_ANIM_MS = 180
+
+    def _stop_outline_anim(self) -> None:
+        if self._outline_tick_id is not None and self.outline_paned is not None:
+            self.outline_paned.remove_tick_callback(self._outline_tick_id)
+            self._outline_tick_id = None
+        self._outline_animating = False
+
+    def _outline_width_of(self) -> int:
+        """大纲在 end child，实际宽度 = paned 总宽 - position。"""
+        paned = self.outline_paned
+        if paned is None:
+            return 0
+        return max(0, paned.get_width() - paned.get_position())
+
+    def set_outline_width(self, width: int, *, animate: bool = False) -> None:
+        """把本页大纲栏宽度设为 width（右侧布局换算成 position）。"""
+        paned = self.outline_paned
+        if paned is None:
+            return
+        width = max(0, int(width))
+        if width > 0:
+            self._outline_target = width
+        total = paned.get_width()
+        if total <= 0:
+            self._outline_pending_width = width
+            return
+        if animate:
+            self._animate_outline_to(width)
+            return
+        self._stop_outline_anim()
+        paned.set_shrink_end_child(False)
+        paned.set_position(max(0, total - width))
+        if width <= 0 and self.outline_frame is not None:
+            self.outline_frame.set_visible(False)
+
+    def _animate_outline_to(self, width: int, *, from_zero: bool = False) -> None:
+        """与外侧栏同款 180ms ease-out 位移动画，驱动右侧大纲栏宽度。
+
+        大纲在 end child，故 position 由 total（宽 0）缓动到 total - width。
+        动画期临时开 shrink_end_child=True 以允许 position 归零；仅展开时
+        更新记忆宽度，收起终点 0 绝不覆盖上次拖拽出的宽度。
+        """
+        paned = self.outline_paned
+        if paned is None:
+            return
+        self._stop_outline_anim()
+        width = max(0, int(width))
+        if width > 0:
+            self._outline_target = width
+        total = paned.get_width()
+        if total <= 0:
+            self._outline_pending_width = width
+            return
+        end = max(0, total - width)
+        token = self._outline_token = self._outline_token + 1
+        if from_zero:
+            paned.set_shrink_end_child(True)
+            paned.set_position(total)
+        start = paned.get_position()
+        if start == end:
+            paned.set_shrink_end_child(False)
+            if width <= 0 and self.outline_frame is not None:
+                self.outline_frame.set_visible(False)
+            return
+        t0 = GLib.get_monotonic_time()  # 微秒；调用时记起点
+        self._outline_animating = True
+        paned.set_shrink_end_child(True)
+
+        def tick(_widget, _clock) -> bool:
+            if token != self._outline_token:
+                return False  # 被更新一次动画取代
+            now = GLib.get_monotonic_time()
+            progress = min((now - t0) / 1000.0 / self._OUTLINE_ANIM_MS, 1.0)
+            eased = 1.0 - (1.0 - progress) ** 3
+            paned.set_position(int(start + (end - start) * eased))
+            if progress >= 1.0:
+                paned.set_position(end)
+                paned.set_shrink_end_child(False)
+                self._outline_tick_id = None
+                self._outline_animating = False
+                if width <= 0 and self.outline_frame is not None:
+                    self.outline_frame.set_visible(False)
+                return False
+            return True
+
+        self._outline_tick_id = paned.add_tick_callback(tick)
+
+    def outline_visible(self) -> bool:
+        """当前标签的页内大纲栏是否显示（与源码/分屏/预览模式无关，三模式全显）。"""
+        return bool(self.outline_frame is not None and self.outline_frame.get_visible())
+
+    def set_outline_visible(self, visible: bool, *, animate: bool = True) -> None:
+        if self.outline_frame is None or self.outline_paned is None:
+            return
+        visible = bool(visible)
+        if visible:
+            self.outline_frame.set_visible(True)
+            target = self._outline_target if self._outline_target > 0 else 240
+            if animate:
+                self._animate_outline_to(target, from_zero=True)
+            else:
+                self.set_outline_width(target)
+        elif animate:
+            self._animate_outline_to(0)  # 结束回调里再 set_visible(False)
+        else:
+            self.set_outline_width(0)
+
+    def _apply_pending_outline_width(self) -> None:
+        """等 Paned 拿到真实总宽后应用初始/待定大纲宽度（右侧布局需 total - width）。
+
+        此前仅在 map 时应用一次，而 map 触发瞬间 Paned 宽度可能仍为 0，
+        导致 position 停在 0、大纲占满整个窗口；改由 notify::width 兜底。
+        """
+        paned = self.outline_paned
+        if paned is None or self._outline_pending_width is None:
+            return
+        total = paned.get_width()
+        if total <= 0:
+            return
+        pending = self._outline_pending_width
+        self._outline_pending_width = None
+        self._outline_ready = True
+        self.set_outline_width(pending)
+        # 大纲宽度落定后正文区宽度随之变化，补一次写作模式宽度重算
+        self._kick_writing_apply()
+
+    def _on_outline_paned_width(self, _paned, _pspec) -> None:
+        self._apply_pending_outline_width()
+
+    def _retry_pending_outline_width(self) -> bool:
+        """map 后首帧宽度可能为 0，短间隔重试直到拿到真实总宽（最多 30 次）。"""
+        self._apply_pending_outline_width()
+        if self._outline_pending_width is not None and self._outline_retries < 30:
+            self._outline_retries += 1
+            GLib.timeout_add(20, self._retry_pending_outline_width)
+        return False
+
+    def _on_outline_width_changed(self, _paned, _pspec) -> None:
+        """拖拽页内大纲分隔条：把宽度同步给窗口的全局统一值。
+
+        动画期与真实宽度分配前的 position 变化都不算用户拖拽；并排除
+        position=0（大纲占满整窗）的异常读数，避免污染全局宽度记忆。
+        """
+        if (
+            self._outline_animating
+            or not self._outline_ready
+            or self.window is None
+            or self.outline_paned is None
+        ):
+            return
+        total = self.outline_paned.get_width()
+        width = self._outline_width_of()
+        if total > 160 and 0 < width < total:
+            self.window.set_outline_width(width, source=self)
+
     # ------------------------------------------------------------------ 写作模式
 
     def set_writing_width(self, pct: int) -> None:
@@ -463,6 +669,8 @@ class EditorPage(Gtk.Box):
     def _on_page_mapped(self, *_args) -> None:
         """页面首次显示：此时才有真实宽度（新标签在未布局时设置会被跳过的补偿）。"""
         self._kick_writing_apply()
+        # 页内大纲栏在右侧，position = 总宽 - 大纲宽，须等拿到真实总宽后应用
+        self._retry_pending_outline_width()
 
     def _apply_writing_idle(self) -> bool:
         self._writing_idle = None
@@ -497,10 +705,12 @@ class EditorPage(Gtk.Box):
 
     def _on_cursor_moved(self, *_args) -> None:
         self._tw_retries = 0
+        self.emit("cursor-moved")
         if self._typewriter:
             self._schedule_typewriter()
         if self._dim_on:
             self._schedule_dim()
+        self._schedule_cursor_sync()
 
     def _schedule_typewriter(self) -> None:
         if self._typewriter_idle is not None:
@@ -546,10 +756,14 @@ class EditorPage(Gtk.Box):
         # wy 是视口相对坐标（不含 adj.value），探针实证
         return abs((wy + line_h / 2) - target * ps)
 
-    def set_paragraph_dim(self, on: bool) -> None:
-        """段落遮罩开关。与打字机滚动相互独立，可只遮罩不滚动。
+    def set_highlight_current_line(self, on: bool) -> None:
+        """当前行高亮开关：GtkSourceView 内置能力，明暗配色由样式方案提供。"""
+        self.view.set_highlight_current_line(bool(on))
 
-        TextTag 随文本移动自动跟随；光标跨段或文本变更时经 idle 重算一次。
+    def set_paragraph_dim(self, on: bool) -> None:
+        """行遮罩开关。与打字机滚动相互独立，可只遮罩不滚动。
+
+        TextTag 随文本移动自动跟随；光标换行或文本变更时经 idle 重算一次。
         """
         self._dim_on = bool(on)
         self._dim_sig = None
@@ -577,7 +791,7 @@ class EditorPage(Gtk.Box):
             return False
         cursor_line = self.buffer.get_iter_at_mark(self.buffer.get_insert()).get_line()
         text = self.buffer.get_text(*self.buffer.get_bounds(), True)
-        bounds = paragraph_bounds(text.split("\n"), cursor_line)
+        bounds = line_dim_bounds(text.split("\n"), cursor_line)
         if bounds == self._dim_sig:
             return False
         self._dim_sig = bounds
@@ -585,7 +799,7 @@ class EditorPage(Gtk.Box):
         return False
 
     def _paint_dim(self, start: int, end: int) -> None:
-        """把遮罩 tag 应用到 [0, start) 与 [end, 文档末尾)，当前段落保持清晰。"""
+        """把遮罩 tag 应用到 [0, start) 与 [end, 文档末尾)，当前行保持清晰。"""
         buf = self.buffer
         buf.remove_tag(self._dim_tag, *buf.get_bounds())
         if start > 0:
@@ -602,10 +816,192 @@ class EditorPage(Gtk.Box):
     def refresh_preview(self, force: bool = False) -> None:
         if self.mode == MODE_SOURCE:
             return
+        # 滚动同步覆盖所有支持的格式（1.18.31 用户拍板放宽）：md/html 用
+        # 标题锚点，txt 无标题走比例兜底。md/html 文档重渲染前重建标题锚点
+        if self.mode == MODE_SPLIT and self.format in ("md", "html"):
+            self._sync_rebuild_headings()
         self.preview.render(
             self.snapshot_text(), self.format, force=force,
             base_uri=self._base_uri or None,
         )
+
+    # ------------------------------------------------------------------ 分屏滚动同步（全格式）
+
+    def _sync_rebuild_headings(self) -> None:
+        text = self.snapshot_text()
+        if self.format == "md":
+            self._sync_headings = outline_mod.parse_headings(text)
+        elif self.format == "html":
+            self._sync_headings = outline_mod.parse_html_headings(text)
+        else:
+            self._sync_headings = []
+
+    def _sync_blocked(self) -> bool:
+        """折叠活动期间 buffer 行号 ≠ 快照行号，映射失真：同步跳过。"""
+        return self._folding.has_folds()
+
+    def set_scroll_sync(self, on: bool) -> None:
+        """开关分屏滚动同步（含光标跟随）；关闭时清除在途回声抑制与排队 idle。"""
+        self._scroll_sync_on = bool(on)
+        if not self._scroll_sync_on:
+            self._src_echo.clear()
+            self._prev_echo.clear()
+            for key in ("_sync_idle", "_cursor_sync_idle"):
+                sid = getattr(self, key, None)
+                if sid is not None:
+                    try:
+                        GLib.source_remove(sid)
+                    except Exception:  # noqa: BLE001 - idle 已执行时忽略
+                        pass
+                    setattr(self, key, None)
+
+    def _sync_src_ys(self) -> list[float]:
+        """编辑器侧锚点表：每条标题行的视口 y 像素（升序）。
+
+        每次同步现算（GtkTextBtree O(log n)/条，111 条标题实测无感），
+        不做缓存以免漏失效。
+        """
+        buf = self.buffer
+        total = buf.get_line_count()
+        it = buf.get_start_iter()
+        ys: list[float] = []
+        for heading in self._sync_headings:
+            if heading.line - 1 >= total:
+                break
+            it.set_line(heading.line - 1)
+            y, _h = self.view.get_line_yrange(it)
+            ys.append(float(y))
+        return ys
+
+    def _now(self) -> float:
+        return GLib.get_monotonic_time() / 1_000_000.0
+
+    def _on_src_scrolled(self, *_args) -> None:
+        """源码视口滚动（编辑 → 预览方向入口）。"""
+        if not self._scroll_sync_on or self.mode != MODE_SPLIT:
+            return
+        value = self._vadj.get_value()
+        if self._src_echo.hit(value, self._now()):
+            return  # 程序性滚动的回声：吞掉（命中目标时已解除抑制）
+        if self._sync_idle is not None:
+            return  # 已排队，滚动帧合并为一拍
+        self._sync_idle = GLib.idle_add(self._sync_src_tick)
+
+    def _sync_src_tick(self) -> bool:
+        self._sync_idle = None
+        self._sync_src_now()
+        return False
+
+    def _sync_src_now(self) -> None:
+        """源码滚动位置 → 预览：段内线性插值连续跟随（1.18.32）。
+
+        旧实现按「视口顶端标题序号」整段 scrollIntoView，段内不动、
+        跨段跳变；现在把源码位置在相邻标题锚点间的进度原样映到预览
+        对应锚点区间，滚动全程连续。
+        """
+        if not self._scroll_sync_on or self.mode != MODE_SPLIT or self._sync_blocked():
+            return
+        now = self._now()
+        adj = self._vadj
+        value = adj.get_value()
+        span = adj.get_upper() - adj.get_page_size()
+        ys = self._sync_src_ys()
+        if ys:
+            pos = scrollsync.section_progress(ys, value, span)
+            if pos is not None:
+                self._prev_echo.arm(float(pos[0]), now)
+                self.preview.scroll_to_anchor_pos(pos[0], pos[1])
+        elif not self._sync_headings and span > 0:
+            frac = scrollsync.editor_fraction(value, adj.get_upper(), adj.get_page_size())
+            self._prev_echo.arm(frac, now, frac=True)
+            self.preview.scroll_to_fraction(frac)
+
+    def _on_preview_rendered(self, *_args) -> None:
+        """预览重渲染完成：按光标所在行重新对齐（打字纠偏 + 启动定位）。
+
+        1.18.31 起光标跟随是编辑→预览的主驱动：渲染完成后按光标行
+        重对齐，比旧「按视口顶端重对齐」更贴合用户位置——视口顶端
+        映射在光标不在顶端时（如启动恢复到长文档中段）会把预览拉回
+        文档头部（实测复现）。
+        """
+        if not self._scroll_sync_on or self.mode != MODE_SPLIT:
+            return
+        # 渲染刚落定、restore-scroll 的 JS 尚未排队完：错一拍再对齐
+        GLib.idle_add(self._cursor_sync_tick)
+
+    def _on_preview_scrolled(self, idx: int, prog: float, frac: float) -> None:
+        """预览滚动上报（预览 → 编辑方向入口）。全格式生效。
+
+        idx/prog 是预览侧按其 DOM 标题锚点算出的「区段 + 段内进度」，
+        用编辑器锚点表做逆映射得到源码目标位置。
+        """
+        if not self._scroll_sync_on or self.mode != MODE_SPLIT:
+            return
+        now = self._now()
+        value = frac if self._prev_echo.frac else float(idx)
+        if self._prev_echo.hit(value, now):
+            return
+        adj = self._vadj
+        span = adj.get_upper() - adj.get_page_size()
+        if self._sync_blocked() or not self._sync_headings:
+            if self._sync_headings:
+                return  # 有标题表但折叠中：不动源码
+            # 无标题文档：比例对齐源码视口
+            if span <= 0:
+                return
+            target = frac * span
+            self._src_echo.arm(target, now)
+            adj.set_value(target)
+            return
+        ys = self._sync_src_ys()
+        if not ys:
+            return
+        target = scrollsync.anchor_target(ys, idx, prog, span)
+        self._src_echo.arm(target, now)
+        adj.set_value(min(max(0.0, target), span))
+
+    def _schedule_cursor_sync(self) -> None:
+        """光标移动 → 预览跟随（1.18.31 用户要求修复「移动光标预览不跟进」）。
+
+        idle 合并连续光标事件（打字/方向键逐格移动只对齐一拍）。
+        """
+        if self._cursor_sync_idle is not None:
+            return
+        self._cursor_sync_idle = GLib.idle_add(self._cursor_sync_tick)
+
+    def _cursor_sync_tick(self) -> bool:
+        self._cursor_sync_idle = None
+        self._sync_cursor_now()
+        return False
+
+    def _sync_cursor_now(self) -> None:
+        """按光标位置连续驱动预览跟随（1.18.32 插值映射）。
+
+        不做去重：预览位置随时可能被用户滚动/重置移走，「上次请求的
+        锚点」不能代表预览当前位置；插值目标是位置的确定函数，重复
+        调用幂等。光标在首个标题之前走 (-1, prog) 区段（映射到预览
+        文档头与首锚点之间），不再是无动作死区。
+        """
+        if not self._scroll_sync_on or self.mode != MODE_SPLIT or self._sync_blocked():
+            return
+        now = self._now()
+        adj = self._vadj
+        span = adj.get_upper() - adj.get_page_size()
+        it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        y, _h = self.view.get_line_yrange(it)
+        ys = self._sync_src_ys()
+        if ys:
+            pos = scrollsync.section_progress(ys, y, span)
+            if pos is not None:
+                self._prev_echo.arm(float(pos[0]), now)
+                self.preview.scroll_to_anchor_pos(pos[0], pos[1])
+        elif not self._sync_headings:
+            # 无标题文档（txt / 无标题 md、html）：按光标所在视口比例兜底
+            if span <= 0:
+                return
+            frac = scrollsync.editor_fraction(adj.get_value(), adj.get_upper(), adj.get_page_size())
+            self._prev_echo.arm(frac, now, frac=True)
+            self.preview.scroll_to_fraction(frac)
 
     # ------------------------------------------------------------------ 查找替换
 
@@ -769,6 +1165,46 @@ class EditorPage(Gtk.Box):
     def _scroll_to_cursor_idle(self) -> bool:
         self.view.scroll_to_mark(self.buffer.get_insert(), 0.0, True, 0.0, 0.3)
         return False
+
+    def scroll_to_top(self) -> None:
+        """平滑滚动回文档顶部（约 300ms ease-out）：仅移动视口，
+        不改光标/选区、不抢焦点；预览侧走 behavior:'smooth' 同步滚动。"""
+        adj = self.source_scroller.get_vadjustment()
+        start = adj.get_value()
+        self._cancel_scroll_anim()
+        if start <= 1.0:
+            adj.set_value(0.0)
+        else:
+            self._animate_vadjustment(adj, start, 0.0, 300)
+        if self.preview_box.get_visible():
+            self.preview.scroll_to_top()
+
+    def _animate_vadjustment(self, adj, start: float, target: float, ms: int) -> None:
+        """用 16ms 步进定时器对 vadjustment 做 ease-out cubic 补间。"""
+        state = {"t0": -1.0, "start": start}
+
+        def step() -> bool:
+            try:
+                now = GLib.get_monotonic_time() / 1000.0
+                if state["t0"] < 0:
+                    state["t0"] = now
+                t = min(1.0, (now - state["t0"]) / ms)
+                v = state["start"] + (target - state["start"]) * (1.0 - (1.0 - t) ** 3)
+                adj.set_value(v)
+                if t >= 1.0:
+                    self._scroll_anim_id = None
+                    return False
+                return True
+            except Exception:
+                self._scroll_anim_id = None
+                return False
+
+        self._scroll_anim_id = GLib.timeout_add(16, step)
+
+    def _cancel_scroll_anim(self) -> None:
+        if self._scroll_anim_id is not None:
+            GLib.source_remove(self._scroll_anim_id)
+            self._scroll_anim_id = None
 
     def _selected_text(self) -> str:
         start, end = self._selection_iters()
@@ -990,13 +1426,8 @@ class EditorPage(Gtk.Box):
 
     def trigger_language(self) -> str:
         """当前文档用于触发词展开的语言 id（无对应表时返回空串）。"""
-        if self._lang_id:
-            return "js" if self._lang_id == "typescript" else self._lang_id
-        if self.format == "md":
-            return "markdown"
-        if self.format == "html":
-            return "html"
-        return ""
+        lang_id = self._lang_id or formats.lang_for_format(self.format)
+        return "js" if lang_id == "typescript" else lang_id
 
     def insert_snippet(self, template: str, *, title: str | None = None) -> None:
         """插入一条模板：整段合并为一次撤销，光标按 `{{cursor}}` 落位。"""
@@ -1013,7 +1444,7 @@ class EditorPage(Gtk.Box):
         if start is not None:
             self.buffer.delete(start, end)
 
-    # ------------------------------------------------------------------ 列编辑
+    # ------------------------------------------------------------------ 行操作
 
     def _selection_lines(self) -> tuple[int, int] | None:
         """选区覆盖的整行范围 [start_line, end_line]（0 基）。
@@ -1031,90 +1462,82 @@ class EditorPage(Gtk.Box):
             end_line -= 1
         return start_line, end_line
 
-    def _selection_or_cursor_lines(self) -> tuple[int, int]:
-        """选区覆盖的整行范围；无选区时退化为光标所在行。"""
+    def _line_span(self, op: str, line_count: int) -> tuple[int, int]:
+        """行操作作用范围：批量类（去重 / 删空行 / 排序）无选区时作用于全文。"""
         span = self._selection_lines()
-        if span is None:
-            line = self.buffer.get_iter_at_mark(self.buffer.get_insert()).get_line()
-            return line, line
-        return span
+        if span is not None:
+            return span
+        insert = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        line = insert.get_line()
+        if op in ("dedup", "blank", "sort"):
+            return 0, max(0, line_count - 1)
+        return line, line
 
-    def selection_span(self) -> tuple[int, int]:
-        """供窗口层（切列对话框）取当前作用的行范围。"""
-        return self._selection_or_cursor_lines()
+    def _replace_lines(
+        self, new_lines: list[str], cursor_line: int, *, trailing_nl: bool
+    ) -> None:
+        """把缓冲区改为 new_lines：仅替换首尾公共前后缀之间的最小差异区间。
 
-    def _block_iters(self, span: tuple[int, int]) -> tuple[Gtk.TextIter, Gtk.TextIter]:
-        """把行范围展开为整块的起止 iter（终点停在末行行尾，不含换行符）。"""
-        start_line, end_line = span
-        block_start = self.buffer.get_start_iter()
-        block_start.set_line(start_line)
-        block_end = block_start.copy()
-        block_end.set_line(end_line)
-        if not block_end.ends_line():
-            block_end.forward_to_line_end()
-        return block_start, block_end
-
-    def block_text(self, span: tuple[int, int] | None = None) -> str:
-        """取选区覆盖整行的文本（无选区取光标行），供切列对话框预览。
-
-        与执行路径不同，这里**不展开折叠**：预览只是示意，不应改动用户的
-        折叠状态；真正执行时 apply_column_op 会先 unfold_all。
+        整篇 delete + insert 会让 GtkSourceView 重置整屏语法高亮与布局，表现为
+        「重复此行」等局部操作闪动；最小差异替换不碰未改动的行，且包进单一
+        user action（一步撤销，不用不可逆的 set_text）。
         """
-        span = span if span is not None else self._selection_or_cursor_lines()
-        start, end = self._block_iters(span)
-        return self.buffer.get_text(start, end, False)
-
-    def _replace_block(self, span: tuple[int, int], new: str) -> None:
-        """整块替换为 new，包进单一 user action（一步撤销），完成后选中新块。"""
-        start, end = self._block_iters(span)
-        start_offset = start.get_offset()
-        self.buffer.begin_user_action()
+        buf = self.buffer
+        old = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        new = "\n".join(new_lines) + ("\n" if trailing_nl else "")
+        prefix = 0
+        limit = min(len(old), len(new))
+        while prefix < limit and old[prefix] == new[prefix]:
+            prefix += 1
+        suffix = 0
+        while (
+            suffix < limit - prefix
+            and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]
+        ):
+            suffix += 1
+        old_cursor_line = buf.get_iter_at_mark(buf.get_insert()).get_line()
+        buf.begin_user_action()
         try:
-            self.buffer.delete(start, end)
-            insert_at = self.buffer.get_iter_at_offset(start_offset)
-            self.buffer.insert(insert_at, new)
+            start = buf.get_iter_at_offset(prefix)
+            end = buf.get_iter_at_offset(len(old) - suffix)
+            buf.delete(start, end)
+            buf.insert(buf.get_iter_at_offset(prefix), new[prefix : len(new) - suffix])
         finally:
-            self.buffer.end_user_action()
-        new_start = self.buffer.get_iter_at_offset(start_offset)
-        new_end = self.buffer.get_iter_at_offset(start_offset + len(new))
-        self.buffer.select_range(new_start, new_end)
-        self.view.scroll_to_mark(self.buffer.get_insert(), 0.1, True, 0.0, 0.3)
-
-    def apply_column_op(
-        self, mode: str, *, sep: str = "：", index: int = 1, width: int = 0
-    ) -> tuple[bool, int]:
-        """按分隔符或字符宽度只保留一列，返回 (是否改动, 未命中行数)。
-
-        未命中的行由 columnedit 原样保留，这里只负责把计数交给调用方提示用户。
-        """
-        self._folding.unfold_all()
-        span = self._selection_or_cursor_lines()
-        old = self.block_text(span)
-        new, miss = columnedit.take_column(old, mode, sep=sep, index=index, width=width)
-        if new == old:
-            return False, miss
-        self._replace_block(span, new)
-        return True, miss
+            buf.end_user_action()
+        target = buf.get_start_iter()
+        target.set_line(min(cursor_line, max(0, len(new_lines) - 1)))
+        buf.place_cursor(target)
+        # 光标行未变时不强制对齐视口（避免原地操作引发滚动跳动）
+        if target.get_line() != old_cursor_line:
+            self.view.scroll_to_mark(buf.get_insert(), 0.1, True, 0.0, 0.3)
 
     def apply_line_op(self, op: str, arg: str = "") -> bool:
-        """对选区覆盖的整行施加列编辑操作；无选区时仅作用于光标所在行。
+        """执行行操作；返回 False 表示无需改动（顶行上移、末行合并、内容未变等）。
 
         先展开全部折叠（折叠内容在缓冲区里是物理移除的，选区看不到它），
-        整块替换包进单一 user action（一步撤销），完成后重新选中修改后的行。
-        返回 False 表示无可做的事（空选区给排序/去重、内容未变），调用方负责提示。
+        再由 lineops 纯函数算出新行列表，整篇替换写回。末尾换行只是行终止符，
+        不作为额外空行参与排序/去重/移动，写回时按原样补回。
         """
-        if op not in columnedit.OPS:
+        if op not in lineops.LINE_OPS:
             raise ValueError(f"unknown line op: {op}")
         self._folding.unfold_all()
-        span = self._selection_or_cursor_lines()
-        start_line, end_line = span
-        if op in ("sort", "dedup") and end_line == start_line:
+        buf = self.buffer
+        raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        trailing_nl = raw.endswith("\n")
+        lines = (raw[:-1] if trailing_nl else raw).split("\n")
+        insert = buf.get_iter_at_mark(buf.get_insert())
+        span = self._line_span(op, len(lines))
+        offset = insert.get_line_offset()
+        if op == "split":
+            # 分割此行以光标实际所在行与列偏移为准，而非选区覆盖的行范围
+            span = (insert.get_line(), insert.get_line())
+        result = lineops.transform(op, lines, span, arg=arg, offset=offset)
+        if result is None:
             return False
-        old = self.block_text(span)
-        new = columnedit.transform(op, old, arg)
-        if new == old:
+        new_lines, cursor_line = result
+        if new_lines == lines:
             return False
-        self._replace_block(span, new)
+        self._replace_lines(new_lines, cursor_line, trailing_nl=trailing_nl)
         return True
 
 
@@ -1160,56 +1583,129 @@ class EditorPage(Gtk.Box):
             self.buffer.end_user_action()
         return True
 
-    # ------------------------------------------------------------------ Markdown 格式化悬浮条
+    # ------------------------------------------------------------------ Markdown 格式化工具栏
 
-    # 工具条按钮（单行）与提示文案。动作语义与 Android R52-R55 悬浮
-    # 工具条对齐：包裹类可自动识别已包裹选区（去壳/邻接标记去壳），行
-    # 前缀类逐行切换。
+    # 工具条按钮（图标名, 动作 kind），严格按用户指定顺序；只用图标不要文字，
+    # 中文说明置于 tooltip（MD_LABELS）。undo/redo 为窗口级动作，其余走
+    # EditorPage.md_format。包裹类可自动识别已包裹选区（去壳/邻接标记去壳），
+    # 行前缀类逐行切换。图标由 mdicons 注册，随明暗主题自动重着色。
     MD_BUTTONS: tuple[tuple[str, str], ...] = (
-        ("B", "bold"), ("I", "italic"), ("S", "strike"), ("高亮", "highlight"),
-        ("行内码", "inline-code"), ("H1", "h1"), ("H2", "h2"), ("H3", "h3"),
-        ("• 列表", "bullet"), ("1. 列表", "number"), ("☐ 待办", "todo"),
-        ("❝ 引用", "quote"), ("🔗 链接", "link"), ("代码块", "code-block"),
+        ("edit-undo-symbolic", "undo"),
+        ("edit-redo-symbolic", "redo"),
+        ("ink-md-h1-symbolic", "h1"),
+        ("ink-md-h2-symbolic", "h2"),
+        ("ink-md-h3-symbolic", "h3"),
+        ("ink-md-h4-symbolic", "h4"),
+        ("ink-md-h5-symbolic", "h5"),
+        ("ink-md-h6-symbolic", "h6"),
+        ("ink-md-bold-symbolic", "bold"),
+        ("ink-md-italic-symbolic", "italic"),
+        ("ink-md-highlight-symbolic", "highlight"),
+        ("ink-md-strike-symbolic", "strike"),
+        ("ink-md-quote-symbolic", "quote"),
+        ("ink-md-code-block-symbolic", "code-block"),
+        ("ink-md-hr-symbolic", "hr"),
+        ("ink-md-bullet-symbolic", "bullet"),
+        ("ink-md-number-symbolic", "number"),
+        ("ink-md-todo-symbolic", "todo"),
+        ("ink-md-todo-done-symbolic", "todo-done"),
+        ("ink-md-link-symbolic", "link"),
+        ("ink-md-image-symbolic", "image"),
+        ("ink-md-table-symbolic", "table"),
+        ("ink-md-inline-code-symbolic", "inline-code"),
+        ("ink-md-sup-symbolic", "sup"),
+        ("ink-md-sub-symbolic", "sub"),
+        ("ink-md-underline-symbolic", "underline"),
+        ("ink-md-mermaid-symbolic", "mermaid"),
+        ("ink-md-math-symbolic", "math"),
+        ("ink-md-callout-symbolic", "callout"),
+    )
+    # 视觉分组（顺序与 MD_BUTTONS 一致，仅插入细竖分隔线）
+    MD_GROUPS: tuple[tuple[str, ...], ...] = (
+        ("undo", "redo"),
+        ("h1", "h2", "h3", "h4", "h5", "h6"),
+        ("bold", "italic", "highlight", "strike"),
+        ("quote", "code-block", "hr"),
+        ("bullet", "number", "todo", "todo-done"),
+        ("link", "image", "table"),
+        ("inline-code", "sup", "sub", "underline"),
+        ("mermaid", "math", "callout"),
     )
     MD_LABELS: dict[str, str] = {
-        "bold": "加粗 **…**",
-        "italic": "斜体 *…*",
-        "strike": "删除线 ~~…~~",
-        "highlight": "高亮 ==…==",
-        "inline-code": "行内代码 `…`",
+        "undo": "撤销（Ctrl+Z）",
+        "redo": "重做（Ctrl+Shift+Z）",
         "h1": "一级标题 #",
         "h2": "二级标题 ##",
         "h3": "三级标题 ###",
+        "h4": "四级标题 ####",
+        "h5": "五级标题 #####",
+        "h6": "六级标题 ######",
+        "bold": "加粗 **…**",
+        "italic": "斜体 *…*",
+        "highlight": "高亮 ==…==",
+        "strike": "删除线 ~~…~~",
+        "quote": "引用块（> 前缀切换）",
+        "code-block": "围栏代码块",
+        "hr": "分割线 ---",
         "bullet": "无序列表（- 前缀切换）",
         "number": "有序列表（1. 前缀切换）",
-        "todo": "待办列表（- [ ] 前缀切换）",
-        "quote": "引用（> 前缀切换）",
-        "link": "链接 [文本](地址)",
-        "code-block": "围栏代码块",
+        "todo": "任务列表：待办 - [ ]",
+        "todo-done": "任务列表：已完成 - [x]",
+        "link": "链接 [文字](url)",
+        "image": "图片 ![alt](url)",
+        "table": "GFM 表格",
+        "inline-code": "行内代码 `…`",
+        "sup": "上标 <sup>…</sup>",
+        "sub": "下标 <sub>…</sub>",
+        "underline": "下划线 <u>…</u>",
+        "mermaid": "Mermaid 图 ```mermaid",
+        "math": "公式 $$…$$",
+        "callout": "提示块 > [!NOTE]",
     }
 
     # ---- 格式化动作（win.md-format 参数来源，命令面板与工具条共用）
 
-    _MD_WRAP_MARKERS = {
-        "bold": "**",
-        "italic": "*",
-        "strike": "~~",
-        "highlight": "==",
-        "inline-code": "`",
+    _MD_WRAP_PAIRS = {
+        "bold": ("**", "**"),
+        "italic": ("*", "*"),
+        "strike": ("~~", "~~"),
+        "highlight": ("==", "=="),
+        "inline-code": ("`", "`"),
+        "sup": ("<sup>", "</sup>"),
+        "sub": ("<sub>", "</sub>"),
+        "underline": ("<u>", "</u>"),
     }
-
     def md_format(self, kind: str) -> None:
         """统一入口：包裹类 / 行前缀类 / 特殊插入。无编辑效果时静默返回。"""
-        if kind in self._MD_WRAP_MARKERS:
-            self._md_wrap(self._MD_WRAP_MARKERS[kind])
-        elif kind in ("h1", "h2", "h3"):
+        if kind in self._MD_WRAP_PAIRS:
+            self._md_wrap_pair(*self._MD_WRAP_PAIRS[kind])
+        elif kind in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self._md_heading(int(kind[1]))
-        elif kind in ("bullet", "number", "todo", "quote"):
+        elif kind == "todo":
+            self._md_task(done=False)
+        elif kind == "todo-done":
+            self._md_task(done=True)
+        elif kind in ("bullet", "number", "quote"):
             self._md_line_prefix(kind)
         elif kind == "link":
-            self._md_link()
+            self._md_link(image=False)
+        elif kind == "image":
+            self._md_link(image=True)
         elif kind == "code-block":
             self._md_code_block()
+        elif kind == "hr":
+            self._md_insert_block("---\n", cursor=4)
+        elif kind == "table":
+            self._md_insert_block(
+                "| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n",
+                select=(2, 4),
+            )
+        elif kind == "mermaid":
+            self._md_fence("mermaid", "graph TD\n    A --> B")
+        elif kind == "math":
+            self._md_math()
+        elif kind == "callout":
+            self._md_callout()
 
     def _select_offsets(self, start: int, end: int) -> None:
         """按字符偏移设置选区（光标定位用，越界自动钳制）。"""
@@ -1231,18 +1727,19 @@ class EditorPage(Gtk.Box):
         off = self.buffer.get_iter_at_mark(self.buffer.get_insert()).get_offset()
         return off, off
 
-    def _md_wrap(self, marker: str) -> None:
+    def _md_wrap_pair(self, left: str, right: str) -> None:
         """包裹选区 / 去壳 / 邻接标记去壳 / 无选区时插入标记对。
 
         与 Android editor.js 的 bn() 同语义：选中文本已含首尾标记 → 去壳；
         选区两侧紧邻同款标记 → 去掉邻接标记；否则插入标记对并保持文本选中。
+        left/right 可不同（HTML 标签如 <sup> / </sup>）。
         """
         b = self.buffer
-        L = len(marker)
+        L, R = len(left), len(right)
         so, eo = self._md_sel_offsets()
         text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
-        if text and len(text) >= 2 * L and text.startswith(marker) and text.endswith(marker):
-            inner = text[L:-L]
+        if text and len(text) >= L + R and text.startswith(left) and text.endswith(right):
+            inner = text[L : len(text) - R]
             b.begin_user_action()
             b.delete(b.get_iter_at_offset(so), b.get_iter_at_offset(eo))
             b.insert(b.get_iter_at_offset(so), inner)
@@ -1251,18 +1748,18 @@ class EditorPage(Gtk.Box):
             return
         if (
             so >= L
-            and b.get_text(b.get_iter_at_offset(so - L), b.get_iter_at_offset(so), False) == marker
-            and b.get_text(b.get_iter_at_offset(eo), b.get_iter_at_offset(eo + L), False) == marker
+            and b.get_text(b.get_iter_at_offset(so - L), b.get_iter_at_offset(so), False) == left
+            and b.get_text(b.get_iter_at_offset(eo), b.get_iter_at_offset(eo + R), False) == right
         ):
             b.begin_user_action()
-            b.delete(b.get_iter_at_offset(eo), b.get_iter_at_offset(eo + L))
+            b.delete(b.get_iter_at_offset(eo), b.get_iter_at_offset(eo + R))
             b.delete(b.get_iter_at_offset(so - L), b.get_iter_at_offset(so))
             self._select_offsets(so - L, eo - L)
             b.end_user_action()
             return
         b.begin_user_action()
-        b.insert(b.get_iter_at_offset(eo), marker)
-        b.insert(b.get_iter_at_offset(so), marker)
+        b.insert(b.get_iter_at_offset(eo), right)
+        b.insert(b.get_iter_at_offset(so), left)
         self._select_offsets(so + L, eo + L)
         b.end_user_action()
 
@@ -1347,6 +1844,24 @@ class EditorPage(Gtk.Box):
             edits.append((start_off, 0, ins))
         self._apply_line_edits(edits)
 
+    def _md_task(self, done: bool) -> None:
+        """任务列表前缀切换：- [ ] 待办 / - [x] 已完成。
+
+        所有行都已是目标态 → 移除前缀；否则把已有任务态换成目标态、
+        缺失行补上目标态。这样「待办」与「已完成」两个按钮可互相切换。
+        """
+        pat = self._MD_PREFIX_RES["todo"]
+        target = "- [x] " if done else "- [ ] "
+        edits: list[tuple[int, int, str]] = []
+        for start_off, text in self._iter_line_offsets():
+            m = pat.match(text)
+            if m:
+                cur_done = m.group(0)[3:4].lower() == "x"
+                edits.append((start_off, len(m.group(0)), "" if cur_done == done else target))
+            else:
+                edits.append((start_off, 0, target))
+        self._apply_line_edits(edits)
+
     def _apply_line_edits(self, edits: list[tuple[int, int, str]]) -> None:
         """倒序应用行编辑（start_off 降序），并给整组编辑合并为一次撤销。"""
         if not any(d or ins for _, d, ins in edits):
@@ -1367,22 +1882,88 @@ class EditorPage(Gtk.Box):
         if cursor >= 0:
             self._select_offsets(cursor, cursor)
 
-    def _md_link(self) -> None:
+    def _md_link(self, image: bool = False) -> None:
+        """链接 [文字](url) 或图片 ![alt](url)。
+
+        有选区时把选中文本作为显示文字/alt 并选中 url 占位；无选区时
+        插入 [文字](url) / ![alt](url) 并选中文字/alt 占位。
+        """
         b = self.buffer
         so, eo = self._md_sel_offsets()
         text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        bang = "!" if image else ""
         b.begin_user_action()
         if text:
-            insert = f"[{text}](链接地址)"
+            insert = f"{bang}[{text}](url)"
             b.delete(b.get_iter_at_offset(so), b.get_iter_at_offset(eo))
             b.insert(b.get_iter_at_offset(so), insert)
-            # 选中「链接地址」占位（len("[text](") 之后）
-            head = so + len(insert) - len("链接地址)")
-            self._select_offsets(head, head + len("链接地址"))
+            head = so + len(insert) - len("url)")
+            self._select_offsets(head, head + len("url"))
         else:
-            b.insert(b.get_iter_at_offset(so), "[]()")
-            self._select_offsets(so + 1, so + 1)
+            placeholder = "alt" if image else "文字"
+            insert = f"{bang}[{placeholder}](url)"
+            b.insert(b.get_iter_at_offset(so), insert)
+            start = so + len(bang) + 1
+            self._select_offsets(start, start + len(placeholder))
         b.end_user_action()
+
+    def _md_insert_block(
+        self, insert: str, *, cursor: int = 0, select: tuple[int, int] | None = None
+    ) -> None:
+        """插入独占一行的块；当前行已有文本时先补换行，再定位光标/选中占位。"""
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        b.begin_user_action()
+        b.delete(b.get_iter_at_offset(so), b.get_iter_at_offset(eo))
+        it = b.get_iter_at_offset(so)
+        ls = it.copy()
+        ls.set_line_index(0)
+        le = it.copy()
+        le.forward_to_line_end()
+        prefix = "\n" if b.get_text(ls, le, False).strip() else ""
+        b.insert(b.get_iter_at_offset(so), prefix + insert)
+        base = so + len(prefix)
+        if select is not None:
+            self._select_offsets(base + select[0], base + select[1])
+        else:
+            pos = base + cursor
+            self._select_offsets(pos, pos)
+        b.end_user_action()
+
+    def _md_fence(self, lang: str, sample: str) -> None:
+        """插入围栏块（如 ```mermaid）；有选区则包住选区，否则给出可渲染示例。"""
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        head = f"```{lang}\n"
+        body = text if text else sample
+        insert = f"{head}{body}\n```\n"
+        sel = (len(head), len(head) + len(text)) if text else None
+        self._md_insert_block(insert, cursor=len(head), select=sel)
+
+    def _md_math(self) -> None:
+        """插入块级公式 $$…$$；有选区则包住选区。"""
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        if text:
+            self._md_insert_block(f"$$\n{text}\n$$\n", select=(3, 3 + len(text)))
+        else:
+            self._md_insert_block("$$\n\n$$\n", cursor=3)
+
+    def _md_callout(self) -> None:
+        """插入 GitHub 风格提示块 > [!NOTE]；选中 NOTE 便于改类型。"""
+        b = self.buffer
+        so, eo = self._md_sel_offsets()
+        text = b.get_text(b.get_iter_at_offset(so), b.get_iter_at_offset(eo), False)
+        if text:
+            body = "\n".join(
+                ln if ln.startswith(">") else ("> " + ln)
+                for ln in text.split("\n")
+            )
+            self._md_insert_block(f"> [!NOTE]\n{body}\n", select=(4, 8))
+        else:
+            self._md_insert_block("> [!NOTE]\n> ", select=(4, 8))
 
     def _md_code_block(self) -> None:
         b = self.buffer
@@ -1408,25 +1989,37 @@ class EditorPage(Gtk.Box):
     def _build_context_menu() -> Gio.Menu:
         """编辑区右键追加菜单（menu model 引用既有 win.* 动作，无需新动作）。
 
-        条目刻意克制：均为选区/光标锚定操作；无选区时排序/去重等动作自身
-        已有 toast 提示，不会静默操作。
+        行操作子菜单覆盖光标/选区锚定的行级编辑；批量类（去重 / 删空行 /
+        排序）无选区时作用于全文，顶行上移、末行合并等无意义操作自身有
+        toast 提示，不会静默改动。
         """
-        col = Gio.Menu()
-        col.append("每行加前缀…", "win.line-prefix")
-        col.append("每行加后缀…", "win.line-suffix")
-        col.append("行排序", "win.sort-lines")
-        col.append("去除重复行", "win.dedup-lines")
-        col.append("按列提取（保留一列）…", "win.column-take")
+        ops = Gio.Menu()
+        for label, action in (
+            ("重复此行", "win.line-duplicate"),
+            ("删除此行", "win.line-delete"),
+            ("上移此行", "win.line-move-up"),
+            ("下移此行", "win.line-move-down"),
+            ("分割此行", "win.line-split"),
+            ("合并选取行", "win.line-join"),
+            ("上方插入空行", "win.line-insert-above"),
+            ("下方插入空行", "win.line-insert-below"),
+            ("删除重复行", "win.line-dedup"),
+            ("删除空行", "win.line-blank"),
+        ):
+            ops.append(label, action)
+        sort = Gio.Menu()
+        for mode, label in lineops.SORT_LABELS.items():
+            sort.append(label, f"win.line-sort('{mode}')")
+        ops.append_submenu("行排序", sort)
         enc = Gio.Menu()
         for label, name in COPY_ENCODINGS:
             enc.append(label, f"win.copy-as-encoding('{name}')")
         menu = Gio.Menu()
         menu.append_submenu("复制为其它编码", enc)
-        menu.append_submenu("列编辑", col)
+        menu.append_submenu("行操作", ops)
         menu.append("格式化排版", "win.format-doc")
         menu.append("简体 → 繁体", "win.convert-s2t")
         menu.append("繁体 → 简体", "win.convert-t2s")
-        menu.append("折叠当前区块", "win.fold-current")
         return menu
 
     def _make_drop_controller(self) -> Gtk.DropTarget:
@@ -1448,6 +2041,11 @@ class EditorPage(Gtk.Box):
         return False
 
     # ------------------------------------------------------------------ 统计
+
+    def cursor_line_col(self) -> tuple[int, int]:
+        """光标位置（1 基行列）：状态栏 Ln,Col 用。"""
+        it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        return it.get_line() + 1, it.get_line_offset() + 1
 
     def stats(self) -> tuple[int, int]:
         text = self.snapshot_text()

@@ -35,6 +35,14 @@ _EMPHASIS_RES = (
 _TAG_RE = re.compile(r"<[^>]+>")
 _ESCAPE_RE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!])")
 
+# YAML frontmatter：与 markdown_render._FRONTMATTER_RE 同规则（保持同步！）
+# ——文档第一行起、以 --- 包围（或 ... 收尾）的块不算标题。否则块内的
+# `key: value` 行 + 闭合 `---` 会被误判为 Setext 标题，编辑器侧标题表
+# 比预览 DOM 多出条目、序号整体错位（1.18.32 修复「同步跳到下一级标题」）。
+_FRONTMATTER_RE = re.compile(
+    r"\A---[ \t]*\r?\n(.*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)", re.DOTALL
+)
+
 
 @dataclass(frozen=True)
 class Heading:
@@ -71,7 +79,19 @@ def parse_headings(text: str) -> list[Heading]:
     fence_len = 0
     in_comment = False
 
+    # 跳过文档开头的 YAML frontmatter（规则与 markdown_render 一致）：
+    # 匹配段覆盖「--- 开行 … 闭合行(含行尾换行或止于文末)」，数完整行数即可。
+    fm_skip = 0
+    fm = _FRONTMATTER_RE.match(text)
+    if fm:
+        head = text[: fm.end()]
+        fm_skip = head.count("\n")
+        if not head.endswith("\n"):
+            fm_skip += 1  # 匹配止于闭合行行尾（文末无换行）
+
     for number, line in enumerate(cleaned, start=1):
+        if number <= fm_skip:
+            continue
 
         if in_comment:
             if "-->" in line:
@@ -148,8 +168,142 @@ def _is_block_start(line: str) -> bool:
     return bool(_ATX_RE.match(line)) or bool(_FENCE_RE.match(line))
 
 
+def parse_html_headings(text: str) -> list[Heading]:
+    """解析 HTML 的 h1..h6 标题，顺序与 DOM 一致，供 HTML 预览大纲使用。
+
+    跳过 script / style / 注释中的伪标签；`index` 与浏览器
+    `document.querySelectorAll('h1,...,h6')` 的下标一一对应，`line` 为 1 基行号。
+    """
+    if not text:
+        return []
+    from html.parser import HTMLParser
+
+    class _OutlineParser(HTMLParser):
+        HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.headings: list[Heading] = []
+            self._current: tuple[int, int, list[str]] | None = None
+            self._skip = 0
+
+        def _flush(self) -> None:
+            if self._current is None:
+                return
+            level, line, chunks = self._current
+            self._current = None
+            label = " ".join("".join(chunks).split()) or "（无标题）"
+            self.headings.append(
+                Heading(index=len(self.headings), level=level, text=label, line=line)
+            )
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ("script", "style"):
+                self._skip += 1
+                return
+            if self._skip:
+                return
+            if tag in self.HEADINGS:
+                self._flush()
+                self._current = (int(tag[1]), self.getpos()[0], [])
+
+        def handle_endtag(self, tag):
+            if tag in ("script", "style"):
+                self._skip = max(0, self._skip - 1)
+                return
+            if self._skip:
+                return
+            if tag in self.HEADINGS and self._current is not None:
+                if self._current[0] == int(tag[1]):
+                    self._flush()
+
+        def handle_data(self, data):
+            if self._current is not None and not self._skip:
+                self._current[2].append(data)
+
+    parser = _OutlineParser()
+    parser.feed(text)
+    parser.close()
+    parser._flush()
+    return parser.headings
+
+
 def outline_depth(headings: list[Heading]) -> int:
     """给 UI 用的层级跨度（最浅一级为 0）。"""
     if not headings:
         return 0
     return max(h.level for h in headings) - min(h.level for h in headings) + 1
+
+
+@dataclass(frozen=True)
+class OutlineNode:
+    """带层级关系的标题节点，供大纲折叠使用。
+
+    `key` 是从根到自身的 (level, text, 同名兄弟序号) 路径，编辑文档其它位置、
+    行号变化时仍保持稳定；`depth` 为树深度（顶层 0）；`has_children` 表示
+    后面是否有更深层的标题属于它。
+    """
+
+    heading: Heading
+    key: tuple
+    depth: int
+    has_children: bool
+
+
+def build_outline_nodes(headings: list[Heading]) -> list[OutlineNode]:
+    """把扁平标题列表组织成可折叠的树节点（按出现顺序）。"""
+    raw: list[tuple[Heading, tuple, int]] = []
+    stack: list[tuple[int, tuple]] = []  # (level, path)
+    ordinals: dict[tuple, int] = {}
+
+    for heading in headings:
+        while stack and stack[-1][0] >= heading.level:
+            stack.pop()
+        parent_path = stack[-1][1] if stack else ()
+        sibling_key = (parent_path, heading.level, heading.text)
+        ordinal = ordinals.get(sibling_key, 0)
+        ordinals[sibling_key] = ordinal + 1
+        path = parent_path + ((heading.level, heading.text, ordinal),)
+        raw.append((heading, path, len(stack)))
+        stack.append((heading.level, path))
+
+    parent_paths = {path[:-1] for _, path, _ in raw}
+    return [
+        OutlineNode(
+            heading=heading,
+            key=path,
+            depth=depth,
+            has_children=path in parent_paths,
+        )
+        for heading, path, depth in raw
+    ]
+
+
+def visible_outline_nodes(nodes: list[OutlineNode], collapsed: set[tuple]) -> list[OutlineNode]:
+    """按折叠集合过滤：任一祖先被折叠的后代标题不显示；被折叠节点自身仍显示。"""
+    return [
+        node for node in nodes
+        if not any(node.key[:i] in collapsed for i in range(1, len(node.key)))
+    ]
+
+
+def collapse_all_keys(nodes: list[OutlineNode]) -> set[tuple]:
+    """「全折」：把所有含子标题的节点标为折叠，只留顶层标题可见。"""
+    return {node.key for node in nodes if node.has_children}
+
+
+# 支持大纲的 format 全集（1.18.37 起含结构化代码/数据格式）
+OUTLINE_FORMATS: frozenset[str] = frozenset(
+    {"md", "html", "xml", "kml", "json", "py", "sh", "yaml", "toml", "ini"}
+)
+
+
+def headings_for(text: str, fmt: str) -> list[Heading]:
+    """按 format 统一解析大纲标题；不支持的格式返回空列表。"""
+    if fmt == "md":
+        return parse_headings(text)
+    if fmt == "html":
+        return parse_html_headings(text)
+    from . import structured_outline  # noqa: PLC0415
+
+    return structured_outline.parse_structured_headings(text, fmt)

@@ -5,22 +5,25 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-$PROJECT_ROOT/dist}"
 APP_ID="io.github.gscratchpad.Gscratchpad"
-VERSION="1.18.6"
+VERSION="1.18.38"
 PKG="gscratchpad"
-STAGING="$OUT_DIR/${PKG}_${VERSION}-1"
+# staging 必须建在本机 ext4（/tmp）：dist/ 常位于 NTFS/fuseblk，chmod 是
+# no-op，dpkg-deb 会因 DEBIAN 目录权限非 0755 拒绝打包。仅成品 deb 落 dist。
+STAGING_TMP="$(mktemp -d)"
+STAGING="$STAGING_TMP/${PKG}_${VERSION}-1"
 
 echo "==> 清理旧构建"
-/bin/rm -rf "$STAGING" || true
 # 更版自动清理：移除 dist 内除当前版本以外的全部旧产物（staging 树与 deb）。
 # 仅按包名前缀匹配，不碰输出目录中的其它文件；rm 只落在 dist，风险面有限。
-find "$OUT_DIR" -maxdepth 1 -name "${PKG}_*" ! -name "${PKG}_${VERSION}-1" \
-    -exec /bin/rm -rf {} + 2>/dev/null || true
+find "$OUT_DIR" -maxdepth 1 -name "${PKG}_*" -exec /bin/rm -rf {} + 2>/dev/null || true
+/bin/rm -rf "$STAGING_TMP"
 
 mkdir -p \
     "$STAGING/DEBIAN" \
     "$STAGING/usr/lib/gscratchpad/scratchpad" \
     "$STAGING/usr/bin" \
     "$STAGING/usr/share/gscratchpad/vendor" \
+    "$STAGING/usr/share/gscratchpad/icons" \
     "$STAGING/usr/share/applications" \
     "$STAGING/usr/share/dbus-1/services" \
     "$STAGING/usr/share/icons/hicolor/scalable/apps" \
@@ -33,6 +36,9 @@ echo "==> 复制离线资源（mermaid / KaTeX / python-markdown）"
 cp -r "$PROJECT_ROOT/vendor/js" "$STAGING/usr/share/gscratchpad/vendor/"
 cp -r "$PROJECT_ROOT/vendor/markdown" "$STAGING/usr/share/gscratchpad/vendor/"
 cp -r "$PROJECT_ROOT/vendor"/markdown-*.dist-info "$STAGING/usr/share/gscratchpad/vendor/"
+cp "$PROJECT_ROOT/data/icons"/mode-*.png "$STAGING/usr/share/gscratchpad/icons/"
+# Markdown 工具栏图标（MDI 7.4.47 标准素材，1.18.29 起替换自绘 SVG）
+cp -r "$PROJECT_ROOT/data/icons/md" "$STAGING/usr/share/gscratchpad/icons/md"
 
 echo "==> 复制桌面文件与图标"
 cp "$PROJECT_ROOT/data/$APP_ID.desktop" "$STAGING/usr/share/applications/"
@@ -106,11 +112,11 @@ Architecture: all
 Installed-Size: $(du -sk "$STAGING" | cut -f1)
 Depends: python3-gi, python3-gi-cairo, gir1.2-gtk-4.0, gir1.2-adw-1,
  gir1.2-gtksource-5, gir1.2-webkit-6.0, gir1.2-javascriptcoregtk-6.0,
- python3-pygments, weasyprint
+ python3-pygments, weasyprint, python3-cryptography
 Recommends: fonts-noto-cjk, opencc, shfmt, black
 Maintainer: Gscratchpad contributors <gscratchpad@localhost>
 Description: 即时记事本：多标签、免保存、Markdown 预览、PDF 导出
- Gscratchpad 是一款原生 GTK4 桌面即时记事本。
+ Inksolk 是一款原生 GTK4 桌面即时记事本。
  .
  - 打开即输入，无需手动保存（300ms 防抖自动落盘）
  - 关闭标签与退出均不弹保存提示，重启自动恢复全部标签
@@ -160,13 +166,25 @@ License: MIT
 Files: usr/share/gscratchpad/vendor/markdown/*
 Copyright: 2007-2026 Python Markdown contributors
 License: BSD-3-Clause
+
+Files: usr/share/gscratchpad/icons/md/*
+Copyright: Copyright (c) Pictogrammers / Google (Material Design Icons)
+License: Apache-2.0
 COPYRIGHT
+
+echo "==> 构建前权限归一化"
+# 沙箱/特殊 umask 下 staging 目录可能带 777（dpkg-deb 要求控制目录
+# 恰为 0755）：目录一律 0755、文件一律 0644，再单独补回可执行位。
+find "$STAGING" -type d -exec chmod 0755 {} +
+find "$STAGING" -type f -exec chmod 0644 {} +
+chmod 0755 "$STAGING/usr/bin/gscratchpad"
+chmod 0755 "$STAGING/DEBIAN/postinst" "$STAGING/DEBIAN/postrm"
 
 echo "==> 构建 DEB"
 mkdir -p "$OUT_DIR"
 dpkg-deb --root-owner-group --build "$STAGING" "$OUT_DIR/${PKG}_${VERSION}-1_all.deb"
 
 # 构建成功的 staging 树不留盘（约 7 MB/版），失败时保留供排查
-/bin/rm -rf "$STAGING"
+/bin/rm -rf "$STAGING" "$STAGING_TMP"
 
 echo "==> 完成：$OUT_DIR/${PKG}_${VERSION}-1_all.deb"

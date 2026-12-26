@@ -26,15 +26,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import paths
+from . import formats, paths
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
-_SCHEMA = """
+_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS documents (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
-    format      TEXT NOT NULL CHECK (format IN ('txt', 'md', 'html')),
+    format      TEXT NOT NULL CHECK ({formats.FORMAT_CHECK_SQL}),
     content     TEXT NOT NULL DEFAULT '',
     sort_index  INTEGER NOT NULL DEFAULT 0,
     state       TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
@@ -57,7 +57,27 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sync_state (
+    name TEXT PRIMARY KEY,
+    local_uri TEXT NOT NULL DEFAULT '',
+    base_etag TEXT,
+    base_local_hash TEXT,
+    base_local_size INTEGER,
+    base_local_mtime INTEGER,
+    base_remote_size INTEGER,
+    base_remote_mtime INTEGER,
+    last_sync_at INTEGER NOT NULL DEFAULT 0,
+    last_action TEXT NOT NULL DEFAULT ''
+);
 """
+
+_SYNC_STATE_KEYS = (
+    "local_uri", "base_etag", "base_local_hash", "base_local_size",
+    "base_local_mtime", "base_remote_size", "base_remote_mtime",
+    "last_sync_at", "last_action",
+)
+_SYNC_STATE_DEFAULTS = {"local_uri": "", "last_sync_at": 0, "last_action": ""}
 
 
 @dataclass(frozen=True)
@@ -345,6 +365,54 @@ class Store:
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
+            if current < 4:
+                # v3 → v4：format CHECK 放宽到全部注册的文档格式。SQLite 不支持
+                # ALTER CHECK，重建表（保留 v3 的 folder 列与 folders 表、全部数据）。
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    columns = {
+                        row["name"]
+                        for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+                    }
+                    folder_col = "folder TEXT NOT NULL DEFAULT ''" if "folder" in columns else ""
+                    conn.execute(
+                        f"""
+                        CREATE TABLE documents_v4 (
+                            id          TEXT PRIMARY KEY,
+                            title       TEXT NOT NULL,
+                            format      TEXT NOT NULL CHECK ({formats.FORMAT_CHECK_SQL}),
+                            content     TEXT NOT NULL DEFAULT '',
+                            sort_index  INTEGER NOT NULL DEFAULT 0,
+                            state       TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'closed')),
+                            revision    INTEGER NOT NULL DEFAULT 0,
+                            created_at  REAL NOT NULL DEFAULT 0,
+                            updated_at  REAL NOT NULL DEFAULT 0
+                            {', ' + folder_col if folder_col else ''}
+                        )
+                        """
+                    )
+                    src_cols = (
+                        "id, title, format, content, sort_index, state, revision, "
+                        "created_at, updated_at"
+                        + (", folder" if "folder" in columns else "")
+                    )
+                    conn.execute(
+                        f"INSERT INTO documents_v4 ({src_cols}) SELECT {src_cols} FROM documents"
+                    )
+                    conn.execute("DROP TABLE documents")
+                    conn.execute("ALTER TABLE documents_v4 RENAME TO documents")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_documents_state_order "
+                        "ON documents(state, sort_index)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_documents_updated "
+                        "ON documents(updated_at)"
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
             (str(SCHEMA_VERSION),),
@@ -458,7 +526,9 @@ class Store:
         grouped: dict[str, list[Document]] = {}
         for row in rows:
             grouped.setdefault(row["format"], []).append(self._to_doc(row))
-        order = ["md", "txt", "html"]
+        order = ["md", "txt", "html"] + [
+            fmt for fmt in formats.FORMAT_ORDER if fmt not in ("md", "txt", "html")
+        ]
         return {fmt: grouped[fmt] for fmt in order if fmt in grouped} | {
             fmt: docs for fmt, docs in grouped.items() if fmt not in order
         }
@@ -528,6 +598,27 @@ class Store:
         self._enqueue(("meta", (key, value, done)))
         if done is not None:
             done.wait(timeout=5.0)
+
+    # ---- WebDAV 三态同步基线（对齐 zibsolk） ----
+
+    def put_sync_state(self, name: str, state: dict, *, wait: bool = True) -> None:
+        done = threading.Event() if wait else None
+        self._enqueue(("sync-state", ("put", name, state, done)))
+        if done is not None:
+            done.wait(timeout=5.0)
+
+    def remove_sync_state(self, name: str, *, wait: bool = True) -> None:
+        done = threading.Event() if wait else None
+        self._enqueue(("sync-state", ("remove", name, None, done)))
+        if done is not None:
+            done.wait(timeout=5.0)
+
+    def get_sync_state(self, name: str) -> dict | None:
+        row = self._query_one("SELECT * FROM sync_state WHERE name=?", (name,))
+        return dict(row) if row else None
+
+    def all_sync_states(self) -> dict[str, dict]:
+        return {r["name"]: dict(r) for r in self._query("SELECT * FROM sync_state")}
 
     # ---- 文档 ↔ 本地文件关联（Ctrl+O / Ctrl+S） ----
 
@@ -930,6 +1021,25 @@ class Store:
                     conn.commit()
                     if done is not None:
                         done.set()
+                elif kind == "sync-state":
+                    op, name, state, done = payload
+                    if op == "put":
+                        vals = [
+                            state.get(k) if state.get(k) is not None else _SYNC_STATE_DEFAULTS.get(k)
+                            for k in _SYNC_STATE_KEYS
+                        ]
+                        conn.execute(
+                            "INSERT INTO sync_state(name," + ",".join(_SYNC_STATE_KEYS)
+                            + ") VALUES (?" + ",?" * len(_SYNC_STATE_KEYS) + ") "
+                            "ON CONFLICT(name) DO UPDATE SET "
+                            + ",".join(f"{k}=excluded.{k}" for k in _SYNC_STATE_KEYS),
+                            [name] + vals,
+                        )
+                    else:
+                        conn.execute("DELETE FROM sync_state WHERE name=?", (name,))
+                    conn.commit()
+                    if done is not None:
+                        done.set()
                 elif kind == "folder-create":
                     name, done = payload
                     conn.execute(
@@ -982,10 +1092,7 @@ class Store:
                     fmt = row["format"] if row else "txt"
                     conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
                     conn.commit()
-                    (self._notes / f"{doc_id}.{fmt}").unlink(missing_ok=True)
-                    (self._notes / f"{doc_id}.{'md' if fmt == 'txt' else 'txt'}").unlink(
-                        missing_ok=True
-                    )
+                    self._clean_mirrors(doc_id)
                     import shutil
 
                     shutil.rmtree(self._assets / doc_id, ignore_errors=True)
@@ -1167,11 +1274,7 @@ class Store:
                         conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
                         conn.commit()
                         if row is not None:
-                            fmt = row["format"]
-                            (self._notes / f"{doc_id}.{fmt}").unlink(missing_ok=True)
-                            (
-                                self._notes / f"{doc_id}.{'md' if fmt == 'txt' else 'txt'}"
-                            ).unlink(missing_ok=True)
+                            self._clean_mirrors(doc_id)
                             import shutil
 
                             shutil.rmtree(self._assets / doc_id, ignore_errors=True)
@@ -1280,10 +1383,19 @@ class Store:
         else:
             self._emit(SaveState(doc_id, "saved", "", payload["updated_at"]))
 
+    def _clean_mirrors(self, doc_id: str, keep_fmt: str | None = None) -> None:
+        """清掉该文档在 notes/ 下的旧格式镜像（切换格式 / 删除时用）。
+
+        doc_id 为 32 位 hex，notes/ 目录内只有 {doc_id}.{fmt} 镜像，
+        按前缀 glob 可一次覆盖所有已知与历史别名扩展名。
+        """
+        for p in self._notes.glob(f"{doc_id}.*"):
+            if keep_fmt is not None and p.name == f"{doc_id}.{keep_fmt}":
+                continue
+            p.unlink(missing_ok=True)
+
     def _mirror(self, doc_id: str, content: str, fmt: str) -> None:
         path = self._notes / f"{doc_id}.{fmt}"
         _atomic_write(path, content.encode("utf-8"))
         # 切换格式后清掉旧扩展名镜像
-        other = self._notes / f"{doc_id}.{'md' if fmt == 'txt' else 'txt'}"
-        if other.exists():
-            other.unlink(missing_ok=True)
+        self._clean_mirrors(doc_id, keep_fmt=fmt)

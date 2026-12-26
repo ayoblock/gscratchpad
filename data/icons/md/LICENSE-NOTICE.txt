@@ -1,0 +1,5 @@
+Material Design Icons（本目录 28 个 SVG）
+Source: https://github.com/Templarian/MaterialDesign-SVG (@mdi/svg 7.4.47)
+License: Apache License 2.0 (Pictogrammers / Google)
+说明：本应用仅逐字分发原始 SVG 并按工具栏命名约定改名注册为
+symbolic 图标，未修改图形内容。

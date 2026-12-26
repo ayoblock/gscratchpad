@@ -24,8 +24,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Sequence
 
-# 可作为纯文本处理的扩展名（覆盖两个脚本的 .md，并顺带支持常用文本类型）
-TEXT_EXTS: tuple[str, ...] = (".md", ".markdown", ".mkd", ".txt", ".html", ".htm")
+from . import formats  # noqa: E402
+
+# 可作为纯文本处理的扩展名（与全局格式注册表一致）
+TEXT_EXTS: tuple[str, ...] = tuple(sorted(formats.TEXT_EXTS))
 
 # 体量大且几乎不可能需要改写的目录
 SKIP_DIRS = {

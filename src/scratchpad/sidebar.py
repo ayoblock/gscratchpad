@@ -25,7 +25,9 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
+from . import formats  # noqa: E402
 from .clipboard import set_clipboard_utf8  # noqa: E402
+from .outline import build_outline_nodes, visible_outline_nodes  # noqa: E402
 
 VIEW_NOTES = "notes"
 VIEW_FOLDERS = "folders"
@@ -51,12 +53,8 @@ SORT_LABELS = (
 )
 SORT_DEFAULT = SORT_UPDATED_DESC
 
-FORMAT_NAMES = {"txt": "纯文本 TXT", "md": "Markdown", "html": "网页 HTML"}
-FORMAT_ICONS = {
-    "txt": "text-x-generic-symbolic",
-    "md": "text-markdown-symbolic",
-    "html": "text-html-symbolic",
-}
+FORMAT_NAMES = formats.FORMAT_NAMES
+FORMAT_ICONS = formats.FORMAT_ICONS
 
 DISK_SORT_DEFAULT = "name_asc"
 DISK_SORT_LABELS = (
@@ -67,12 +65,7 @@ DISK_SORT_LABELS = (
 )
 
 MAX_ENTRIES_PER_DIR = 400
-DISK_TEXT_SUFFIXES = {
-    ".txt", ".text", ".md", ".markdown", ".mkd", ".html", ".htm", ".log",
-    ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
-    ".py", ".js", ".ts", ".css", ".xml", ".sh", ".c", ".h", ".cpp", ".rs",
-    ".go", ".java", ".sql", ".rst", ".org", ".tex", ".bib", ".plist",
-}
+DISK_TEXT_SUFFIXES = formats.TEXT_EXTS
 DISK_SKIP_DIRS = {"node_modules", "__pycache__", "venv", ".venv", ".git", "site-packages"}
 
 def _human_time(ts: float) -> str:
@@ -109,7 +102,111 @@ def _clean_name(name: str) -> str:
     return name
 
 
-class Sidebar(Gtk.Box):
+class OutlineViewMixin:
+    """左栏大纲页与页内大纲栏共用的顶部按钮、折叠渲染与跳转逻辑。
+
+    折叠状态统一存放在当前标签的 page._outline_collapsed（按标题路径稳定标识），
+    窗口层以属性代理，所以同一标签内任一视图的「全折 / 全展 / 单节点 - +」
+    都会同步反映到另一视图；不同标签的折叠状态互相独立。
+    """
+
+    def _outline_action_button(
+        self, sign: str, text: str, tooltip: str, callback
+    ) -> Gtk.Button:
+        btn = Gtk.Button(tooltip_text=tooltip, css_classes=["outline-act"])
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box.append(Gtk.Label(label=sign, css_classes=["outline-act-icon"]))
+        box.append(Gtk.Label(label=text))
+        btn.set_child(box)
+        btn.connect("clicked", lambda *_: callback())
+        return btn
+
+    def _build_outline_bar(self, bar: Gtk.Box) -> None:
+        bar.append(Gtk.Image(icon_name="view-list-bullet-symbolic", css_classes=["dim-label"]))
+        self.outline_count = Gtk.Label(
+            label="大纲", xalign=0, hexpand=True, css_classes=["dim-label"]
+        )
+        bar.append(self.outline_count)
+        self.outline_collapse_btn = self._outline_action_button(
+            "-", "全折", "折叠全部子标题", self.window.outline_collapse_all
+        )
+        self.outline_expand_btn = self._outline_action_button(
+            "+", "全展", "展开全部子标题", self.window.outline_expand_all
+        )
+        bar.append(self.outline_collapse_btn)
+        bar.append(self.outline_expand_btn)
+
+    def _placeholder_row(self, text: str) -> Gtk.Widget:
+        return Gtk.Label(
+            label=text,
+            xalign=0,
+            wrap=True,
+            margin_start=12,
+            margin_end=12,
+            margin_top=6,
+            margin_bottom=6,
+            css_classes=["dim-label"],
+        )
+
+    def set_outline(self, headings: list, *, fmt: str = "md") -> None:
+        """用当前标签的标题列表重建大纲；保留窗口统一的折叠状态。"""
+        while (child := self.outline_list.get_first_child()) is not None:
+            self.outline_list.remove(child)
+
+        collapsed = self.window._outline_collapsed
+        if not headings:
+            self.outline_count.set_text("大纲")
+            is_doc = fmt in ("md", "html")
+            self.outline_hint.set_text(
+                "用 # 一级 / ## 二级 这样的写法添加标题"
+                if is_doc else "当前格式暂无可识别的结构标题"
+            )
+            self.outline_list.append(
+                self._placeholder_row(
+                    "这篇笔记还没有标题" if is_doc
+                    else "支持 Markdown / HTML / XML / KML / JSON / Py / Sh / YAML / TOML / INI"
+                )
+            )
+            return
+
+        self.outline_count.set_text(f"大纲 · {len(headings)}")
+        self.outline_hint.set_text("点击标题跳转，点 - / + 折叠子标题")
+        nodes = build_outline_nodes(headings)
+        base = min(h.level for h in headings)
+        for node in visible_outline_nodes(nodes, collapsed):
+            self.outline_list.append(
+                OutlineRow(
+                    node.heading,
+                    base,
+                    node=node,
+                    collapsed=node.key in collapsed,
+                    on_toggle=self._outline_toggle_guard,
+                )
+            )
+
+    def _outline_toggle_guard(self, key: tuple) -> None:
+        """折叠开关：抑制同一次点击被 ListBox 当成行激活（会误跳到相邻标题）。"""
+        win = self.window
+        if win is not None:
+            win._suppress_outline_activate = True
+            GLib.idle_add(self._clear_outline_activate_guard, win)
+        win.outline_toggle_node(key)
+
+    @staticmethod
+    def _clear_outline_activate_guard(win) -> bool:
+        win._suppress_outline_activate = False
+        return False
+
+    def _on_outline_activated(self, _list, row) -> None:
+        if getattr(self.window, "_suppress_outline_activate", False):
+            return
+        heading = getattr(row, "heading", None)
+        if heading is None:
+            return
+        self.window.goto_outline_heading(heading)
+
+
+class Sidebar(OutlineViewMixin, Gtk.Box):
     """侧边栏主体。持有一个主窗口引用，用于打开/重命名/删除等写操作。"""
 
     def __init__(self, window) -> None:
@@ -322,13 +419,10 @@ class Sidebar(Gtk.Box):
             margin_top=6,
             margin_bottom=6,
         )
-        icon = Gtk.Image(icon_name="view-list-bullet-symbolic", css_classes=["dim-label"])
-        bar.append(icon)
-        self.outline_count = Gtk.Label(label="大纲", xalign=0, hexpand=True, css_classes=["dim-label"])
-        bar.append(self.outline_count)
+        self._build_outline_bar(bar)
         page.append(bar)
 
-        self.outline_list = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.outline_list = Gtk.ListBox(css_classes=["navigation-sidebar", "outline-list"])
         self.outline_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.outline_list.connect("row-activated", self._on_outline_activated)
         scroller = Gtk.ScrolledWindow(vexpand=True)
@@ -337,7 +431,7 @@ class Sidebar(Gtk.Box):
         page.append(scroller)
 
         self.outline_hint = Gtk.Label(
-            label="点击标题可跳转到对应位置",
+            label="点击标题跳转，点 - / + 折叠子标题",
             xalign=0,
             wrap=True,
             margin_start=12,
@@ -347,35 +441,6 @@ class Sidebar(Gtk.Box):
         )
         page.append(self.outline_hint)
         return page
-
-    def set_outline(self, headings: list, *, fmt: str = "md") -> None:
-        """用当前标签的标题列表重建大纲；非 Markdown 或没有标题时给出说明。"""
-        self._outline_headings = list(headings)
-        while (child := self.outline_list.get_first_child()) is not None:
-            self.outline_list.remove(child)
-
-        if fmt != "md":
-            self.outline_count.set_text("大纲")
-            self.outline_hint.set_text("大纲只对 Markdown 文档生效")
-            self.outline_list.append(self._placeholder_row("当前标签不是 Markdown 文档"))
-            return
-        if not headings:
-            self.outline_count.set_text("大纲")
-            self.outline_hint.set_text("用 # 一级 / ## 二级 这样的写法添加标题")
-            self.outline_list.append(self._placeholder_row("这篇笔记还没有标题"))
-            return
-
-        self.outline_count.set_text(f"大纲 · {len(headings)}")
-        self.outline_hint.set_text("点击标题可跳转到对应位置")
-        base = min(h.level for h in headings)
-        for heading in headings:
-            self.outline_list.append(OutlineRow(heading, base))
-
-    def _on_outline_activated(self, _list, row) -> None:
-        heading = getattr(row, "heading", None)
-        if heading is None:
-            return
-        self.window.goto_outline_heading(heading)
 
     # ------------------------------------------------------------------ 笔记列表
 
@@ -1306,21 +1371,46 @@ class DiskFileRow(Gtk.Button):
 
 
 class OutlineRow(Gtk.ListBoxRow):
-    """大纲条目：按标题层级缩进，点击跳转到正文对应位置。"""
+    """大纲条目：按标题层级缩进，点 - / + 折叠子标题，点击标题跳转正文。"""
 
-    def __init__(self, heading, base_level: int) -> None:
+    def __init__(
+        self,
+        heading,
+        base_level: int,
+        *,
+        node=None,
+        collapsed: bool = False,
+        on_toggle=None,
+    ) -> None:
         super().__init__()
         self.heading = heading
-        depth = max(0, min(heading.level - base_level, 5))
+        self.node = node
+        depth = max(0, min((node.depth if node else heading.level - base_level), 5))
+        has_children = bool(node and node.has_children)
 
         box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=6,
             margin_start=10 + 14 * depth,
             margin_end=8,
-            margin_top=4,
-            margin_bottom=4,
+            margin_top=1,
+            margin_bottom=1,
         )
+        self.toggle_btn: Gtk.Button | None = None
+        if has_children:
+            self.toggle_btn = Gtk.Button(
+                label="+" if collapsed else "-",
+                css_classes=["outline-toggle"],
+                tooltip_text="展开子标题" if collapsed else "折叠子标题",
+            )
+            if on_toggle is not None and node is not None:
+                key = node.key
+                self.toggle_btn.connect("clicked", lambda *_: on_toggle(key))
+            box.append(self.toggle_btn)
+        else:
+            # 占位保持与可折叠行对齐
+            box.append(Gtk.Label(label="", width_request=18))
+
         dot = Gtk.Label(
             label="●" if heading.level <= 2 else "○",
             css_classes=["dim-label", "caption"],
@@ -1346,16 +1436,16 @@ class OutlineRow(Gtk.ListBoxRow):
         self.set_tooltip_text(f"第 {heading.line} 行 · {heading.text}")
 
 
-class OutlinePanel(Gtk.Box):
-    """右侧大纲浮层内容（1.18.5，方案 A）。
+class OutlinePanel(OutlineViewMixin, Gtk.Box):
+    """页内大纲栏内容（方案 B，替换原右侧浮层）。
 
-    与左栏大纲页共用同一套数据源（parse_headings / OutlineRow），由窗口
-    的「大纲」开关控制显隐：打开后从窗口右侧滑入，点击标题跳转正文，
-    **跳转后不自动收起**（用户拍板）；与左侧悬浮侧栏互斥。
+    每个 EditorPage 持有一份实例，位于编辑器左侧的可拖拽 Paned 栏内，
+    与源码/分屏/预览三种模式同时显示。与左栏大纲页共用解析与折叠逻辑，
+    折叠状态属于当前标签；标题跳转后不自动收起。
     """
 
     def __init__(self, window) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["outline-inline-content"])
         self.window = window
 
         bar = Gtk.Box(
@@ -1366,21 +1456,22 @@ class OutlinePanel(Gtk.Box):
             margin_top=6,
             margin_bottom=6,
         )
-        bar.append(Gtk.Image(icon_name="view-list-bullet-symbolic", css_classes=["dim-label"]))
-        self.count = Gtk.Label(label="大纲", xalign=0, hexpand=True, css_classes=["dim-label"])
-        bar.append(self.count)
+        self._build_outline_bar(bar)
         self.append(bar)
 
-        self.list = Gtk.ListBox(css_classes=["navigation-sidebar"])
-        self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.list.connect("row-activated", self._on_activated)
+        self.outline_list = Gtk.ListBox(css_classes=["navigation-sidebar", "outline-list"])
+        self.outline_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.outline_list.connect("row-activated", self._on_outline_activated)
+        # 兼容旧测试中的 list / count / hint 命名
+        self.list = self.outline_list
+        self.count = self.outline_count
         scroller = Gtk.ScrolledWindow(vexpand=True)
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_child(self.list)
+        scroller.set_child(self.outline_list)
         self.append(scroller)
 
-        self.hint = Gtk.Label(
-            label="点击标题可跳转到对应位置",
+        self.outline_hint = Gtk.Label(
+            label="点击标题跳转，点 - / + 折叠子标题",
             xalign=0,
             wrap=True,
             margin_start=12,
@@ -1388,45 +1479,5 @@ class OutlinePanel(Gtk.Box):
             margin_bottom=8,
             css_classes=["dim-label", "caption"],
         )
-        self.append(self.hint)
-
-    # 与 Sidebar._placeholder_row 同款（独立小实现，避免牵动左栏）
-    def _placeholder_row(self, text: str) -> Gtk.Widget:
-        return Gtk.Label(
-            label=text,
-            xalign=0,
-            wrap=True,
-            margin_start=12,
-            margin_end=12,
-            margin_top=6,
-            margin_bottom=6,
-            css_classes=["dim-label"],
-        )
-
-    def set_outline(self, headings: list, *, fmt: str = "md") -> None:
-        """与 Sidebar.set_outline 同签名同语义：由窗口统一分发当前大纲。"""
-        while (child := self.list.get_first_child()) is not None:
-            self.list.remove(child)
-
-        if fmt != "md":
-            self.count.set_text("大纲")
-            self.hint.set_text("大纲只对 Markdown 文档生效")
-            self.list.append(self._placeholder_row("当前标签不是 Markdown 文档"))
-            return
-        if not headings:
-            self.count.set_text("大纲")
-            self.hint.set_text("用 # 一级 / ## 二级 这样的写法添加标题")
-            self.list.append(self._placeholder_row("这篇笔记还没有标题"))
-            return
-
-        self.count.set_text(f"大纲 · {len(headings)}")
-        self.hint.set_text("点击标题可跳转到对应位置")
-        base = min(h.level for h in headings)
-        for heading in headings:
-            self.list.append(OutlineRow(heading, base))
-
-    def _on_activated(self, _list, row) -> None:
-        heading = getattr(row, "heading", None)
-        if heading is None:
-            return
-        self.window.goto_outline_heading(heading)
+        self.hint = self.outline_hint
+        self.append(self.outline_hint)

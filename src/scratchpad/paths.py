@@ -9,8 +9,8 @@ import os
 from pathlib import Path
 
 APP_ID = "io.github.gscratchpad.Gscratchpad"
-APP_NAME = "Gscratchpad"
-APP_VERSION = "1.18.5"
+APP_NAME = "Inksolk"
+APP_VERSION = "1.18.38"
 DATA_DIR_NAME = "gscratchpad"
 LEGACY_DATA_DIR_NAME = "gnome-scratchpad"
 
@@ -47,6 +47,14 @@ def _vendor_candidates() -> list[Path]:
         _SOURCE_ROOT / "vendor",
         _INSTALLED_PKG_DIR / "vendor",
     ]
+
+
+def mode_icon_path(name: str) -> Path:
+    """左上角模式按钮的自定义图标（随 deb 安装；开发态回退到源码树）。"""
+    installed = Path("/usr/share/gscratchpad/icons") / f"{name}.png"
+    if installed.is_file():
+        return installed
+    return _SOURCE_ROOT / "data" / "icons" / f"{name}.png"
 
 
 def vendor_root() -> Path:

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Gscratchpad
-Name[zh_CN]=GNOME 速记本
+Name=Inksolk
+Name[zh_CN]=Inksolk
 GenericName=Scratchpad
 GenericName[zh_CN]=即时记事本
 Comment=Quick notes with auto-save, tabs, Markdown preview and PDF export
@@ -11,7 +11,7 @@ TryExec=gscratchpad
 Icon=io.github.gscratchpad.Gscratchpad
 Terminal=false
 Categories=Utility;TextEditor;
-MimeType=text/plain;text/markdown;
+MimeType=text/plain;text/markdown;application/xml;application/json;application/vnd.google-earth.kml+xml;text/x-python;application/x-shellscript;text/css;text/javascript;text/x-csrc;text/x-c++src;text/rust;text/x-go;text/x-java;application/sql;text/csv;text/x-tex;application/yaml;application/toml;
 StartupNotify=true
 StartupWMClass=io.github.gscratchpad.Gscratchpad
 X-GNOME-UsesNotifications=false

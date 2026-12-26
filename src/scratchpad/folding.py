@@ -365,11 +365,25 @@ class FoldEngine:
 
 
 class FoldGutter(GtkSource.GutterRendererText):
-    """行号左侧的折叠箭头列：▸ 可折叠 / ▾ 已折叠。"""
+    """行号左侧的折叠箭头列：▸ 可折叠 / ▾ 已折叠。
+
+    本机 GtkSourceView 5.18（GTK4）实测两个坑：
+    1. GutterRendererText 的 widget measure 恒为 0（priv->text 不参与
+       测量），渲染器会被分配 0 宽度——箭头被裁掉、点击区域为 0，
+       表现为"箭头可见/不可见但永远点不动"。必须用 width-request
+       显式撑起列宽（Gutter 按 sum(子渲染器 measure) 计算总宽）。
+    2. activate vfunc 分发签名是 (iter, area, button, state, n_presses)
+       五参，do_activate 只能按这个签名收，否则 TypeError 被吞。
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self._engine: FoldEngine | None = None
+        # 箭头靠右贴紧行号（与行号渲染器左对齐配合，间距恒定 ~4px，
+        # 不受长文档行号列预留宽度影响）；保留显式 width-request 撑起列宽
+        self.props.width_request = 14
+        self.props.xalign = 1.0
+        self.props.xpad = 2
 
     def bind(self, engine: FoldEngine) -> None:
         self._engine = engine
@@ -395,7 +409,15 @@ class FoldGutter(GtkSource.GutterRendererText):
                 text = "▸"
         self.set_text(text, len(text.encode()))
 
-    def do_activate(self, iter, _area, _event) -> bool:
+    def do_query_activatable(self, _iter, _area) -> bool:
+        # 本机 GtkSourceView 300（libgedit 分支）只有显式返回 True 才会被
+        # 视为可点击区域，点击事件才会分发到 do_activate。
+        return True
+
+    def do_activate(self, iter, _area, _button, _state, _n_presses) -> bool:
+        # vfunc 签名（GtkSource 300 分支）: (iter, area, button, state, n_presses)
+        # 注意不能用 (iter, area, event) 三参签名——分发时 5 参传入会抛
+        # TypeError 被 GTK 吞掉，表现为箭头可见但点击无效。
         if self._engine is not None:
             self._engine.toggle_fold(iter.get_line())
             return True

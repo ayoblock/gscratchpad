@@ -13,7 +13,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import markdown as _markdown
+from pygments import highlight as _pygments_highlight
 from pygments.formatters import HtmlFormatter
+from pygments.lexers import get_lexer_by_name as _get_lexer
+from pygments.util import ClassNotFound as _ClassNotFound
 
 from . import paths
 
@@ -422,6 +425,18 @@ def wrap_plain(body_html: str, *, dark: bool = False) -> str:
 <html lang="zh-CN"><head><meta charset="utf-8">
 <style>{_BASE_CSS}</style><style>{pygments_css}</style></head>
 <body class="{'preview-dark' if dark else ''}">{body_html}</body></html>"""
+
+
+def render_code(text: str, lexer_name: str, *, dark: bool = False) -> str:
+    """整篇代码按 Pygments 高亮，包装成与预览一致的 HTML（用于代码类 format）。"""
+    try:
+        lexer = _get_lexer(lexer_name, stripnl=False)
+        body = _pygments_highlight(
+            text, lexer, HtmlFormatter(cssclass="codehilite", nowrap=False)
+        )
+    except _ClassNotFound:
+        body = f"<pre style='white-space:pre-wrap;font-family:inherit'>{html.escape(text)}</pre>"
+    return wrap_plain(body, dark=dark)
 
 
 def render_document(

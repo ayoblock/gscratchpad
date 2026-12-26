@@ -181,6 +181,7 @@ def _format_bash(text: str) -> str:
 FORMATTERS = {
     "json": _format_json,
     "xml": _format_xml,
+    "kml": _format_xml,
     "svg": _format_xml,
     "html": _format_html,
     "python": _format_python,
@@ -189,7 +190,7 @@ FORMATTERS = {
 
 _EXT_MAP = {
     ".json": "json",
-    ".xml": "xml", ".svg": "svg", ".plist": "xml",
+    ".xml": "xml", ".kml": "kml", ".svg": "svg", ".plist": "xml",
     ".html": "html", ".htm": "html",
     ".py": "python", ".pyw": "python",
     ".sh": "bash", ".bash": "bash", ".zsh": "bash",

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -19,7 +20,7 @@ gi.require_version("WebKit", "6.0")
 
 from gi.repository import Adw, GLib, GObject, Gtk, WebKit  # noqa: E402
 
-from . import markdown_render, paths  # noqa: E402
+from . import formats, markdown_render, paths  # noqa: E402
 
 
 def _idle_seconds() -> int:
@@ -37,6 +38,66 @@ class PreviewPane(Gtk.Box):
         "rendered": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
+    # 分屏滚动同步（1.18.30）：rAF 节流的滚动上报脚本，经 UserContentManager
+    # 注入本面板后续每一次加载（md / html / txt 通吃，无需改渲染器）。
+    # 报文：{idx: 视口顶端标题序号, prog: 段内进度, frac: 滚动比例}。
+    #
+    # 1.18.31 性能重构：初版 send() 每个滚动帧对所有标题逐个调
+    # getBoundingClientRect()（强制同步布局），大文档几百标题 × 每帧 =
+    # 布局抖动（layout thrashing），实测拖死整个 WebKit 进程（应用卡死）。
+    # 现改为：页面加载后一次性缓存每个标题的文档坐标（offsetTop 链），
+    # 滚动帧只做二分查找（零布局、O(log N)）；scrollHeight 变化（图片/
+    # Mermaid/KaTeX 异步布局落定）或 resize 时重建缓存；
+    # 上报再叠加 60ms 节流，滚动风暴下每秒至多 ~16 条消息。
+    #
+    # 1.18.32 连续映射：上报从「顶端标题序号」升级为「区段序号 + 段内
+    # 进度」（与编辑器侧 scrollsync.section_progress 同式，互为逆映射），
+    # 源码/预览双向按插值连续跟随，不再整段跳变。
+    _SCROLL_REPORT_JS = (
+        "(function(){"
+        "if(window.__gsScrollHook)return;window.__gsScrollHook=true;"
+        "var tops=null,builtH=-1;"
+        "function build(){"
+        "var nodes=document.querySelectorAll('h1,h2,h3,h4,h5,h6');"
+        "tops=[];"
+        "for(var i=0;i<nodes.length;i++){"
+        "tops.push(nodes[i].getBoundingClientRect().top+window.scrollY);}"
+        "builtH=document.documentElement.scrollHeight;}"
+        "function ensure(){"
+        "if(tops===null||document.documentElement.scrollHeight!==builtH)build();"
+        "return tops;}"
+        "window.__gsSyncTops=ensure;"
+        "function pos(){"
+        "var t=ensure();"
+        "var dh=document.documentElement;"
+        "var span=dh.scrollHeight-window.innerHeight;"
+        "var y=window.scrollY;"
+        "if(!t.length)return [-1,span>0?Math.min(1,Math.max(0,y/span)):0];"
+        "if(y<=t[0])return [-1,t[0]>0?Math.max(0,y/t[0]):0];"
+        "for(var i=0;i<t.length-1;i++){"
+        "if(y<=t[i+1]){var seg=t[i+1]-t[i];"
+        "return [i,seg>0?(y-t[i])/seg:0];}}"
+        "var tail=Math.max(1,span-t[t.length-1]);"
+        "return [t.length-1,Math.min(1,(y-t[t.length-1])/tail)];}"
+        "function send(){"
+        # 程序性滚动锁内不上报（合成器滞后帧全弃）
+        "if(window.__gsSyncLock)return;"
+        "var dh=document.documentElement;"
+        "var span=dh.scrollHeight-window.innerHeight;"
+        "var frac=span>0?Math.min(1,Math.max(0,window.scrollY/span)):0;"
+        "var p=pos();"
+        "try{window.webkit.messageHandlers.scroll.postMessage("
+        "JSON.stringify({idx:p[0],prog:p[1],frac:frac}));}catch(e){}}"
+        "var raf=null,last=0;"
+        "window.addEventListener('scroll',function(){"
+        "if(raf)return;"
+        "raf=requestAnimationFrame(function(){raf=null;"
+        "var t=Date.now();if(t-last<60)return;last=t;send();});"
+        "},{passive:true});"
+        "window.addEventListener('resize',function(){tops=null;},{passive:true});"
+        "})();"
+    )
+
     def __init__(self) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._view: WebKit.WebView | None = None
@@ -47,7 +108,11 @@ class PreviewPane(Gtk.Box):
         self._src_uri = (paths.data_root().as_uri() + "/")
         self._release_source: int | None = None
         self._pending_heading: int | None = None
+        self._pending_heading_title: str | None = None
+        self._pending_heading_flash = True
         self._ready = False  # 页面脚本就绪前，大纲滚动先挂起
+        # 分屏滚动同步：由 EditorPage 注入的回调 (idx, frac)；None = 未接线
+        self.scroll_listener = None
 
         self._placeholder = Gtk.Label(
             label="预览将在此处显示", css_classes=["dim-label"], vexpand=True, hexpand=True
@@ -77,6 +142,18 @@ class PreviewPane(Gtk.Box):
         manager = WebKit.UserContentManager()
         manager.register_script_message_handler("ready")
         manager.connect("script-message-received::ready", self._on_ready)
+        # 分屏滚动同步：滚动上报（UserScript 在每次文档加载结束时执行）
+        manager.register_script_message_handler("scroll")
+        manager.connect("script-message-received::scroll", self._on_scroll_message)
+        manager.add_script(
+            WebKit.UserScript.new(
+                self._SCROLL_REPORT_JS,
+                WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit.UserScriptInjectionTime.END,
+                None,
+                None,
+            )
+        )
 
         view = WebKit.WebView(user_content_manager=manager)
         view.set_settings(settings)
@@ -103,8 +180,12 @@ class PreviewPane(Gtk.Box):
         return False
 
     def _on_load_changed(self, view, event) -> None:
-        if event == WebKit.LoadEvent.FINISHED and self._scroll > 0:
-            self._restore_scroll()
+        if event == WebKit.LoadEvent.FINISHED:
+            # HTML 原文 / 纯文本预览不注入 ready 脚本消息，加载完成即为就绪
+            if not self._ready:
+                self._on_ready(None, None)
+            elif self._scroll > 0:
+                self._restore_scroll()
 
     def _restore_scroll(self) -> None:
         if self._view is None:
@@ -119,9 +200,78 @@ class PreviewPane(Gtk.Box):
         self._apply_pending_heading()
         self.emit("rendered")
 
-    def scroll_to_heading(self, index: int) -> None:
-        """滚动到第 index 个标题（侧栏大纲点击）。页面未就绪时挂起，ready 后执行。"""
+    def _on_scroll_message(self, _manager, value) -> None:
+        """预览滚动上报（rAF 节流）：解包后交 scroll_listener（分屏同步）。
+
+        1.18.32 起报文含 prog（段内进度），listener 签名为 (idx, prog, frac)。
+        """
+        try:
+            payload = json.loads(value.to_string())
+        except Exception:  # noqa: BLE001 - 非法报文直接丢弃
+            return
+        listener = self.scroll_listener
+        if listener is not None:
+            listener(
+                int(payload.get("idx", -1)),
+                float(payload.get("prog", 0.0)),
+                float(payload.get("frac", 0.0)),
+            )
+
+    def scroll_to_anchor_pos(self, idx: int, prog: float) -> None:
+        """连续同步（1.18.32）：按「区段序号 + 段内进度」滚动预览。
+
+        与编辑器侧 scrollsync.anchor_target 同式：预览目标 = 锚点 idx
+        的文档坐标 + prog × 相邻锚点间距；末锚点之后按剩余可滚动距离
+        归一。锚点表复用上报脚本的缓存（__gsSyncTops，含 scrollHeight
+        变化时自动重建）；页面未就绪时静默跳过（渲染完成钩子会按光标
+        重新对齐）。
+        """
+        if self._view is None or not self._ready:
+            return
+        idx = int(idx)
+        prog = min(1.0, max(0.0, float(prog)))
+        js = (
+            "(function(){"
+            "var dh=document.documentElement;"
+            "var span=dh.scrollHeight-window.innerHeight;"
+            "var tops=(window.__gsSyncTops?window.__gsSyncTops():null);"
+            "if(tops===null){"
+            "var nodes=document.querySelectorAll('h1,h2,h3,h4,h5,h6');"
+            "tops=[];"
+            "for(var i=0;i<nodes.length;i++){"
+            "tops.push(nodes[i].getBoundingClientRect().top+window.scrollY);}}"
+            "if(!tops.length){"
+            "window.scrollTo(0,span*Math.max(0,Math.min(1," + repr(prog) + ")));"
+            "return true;}"
+            "var idx=" + str(idx) + ",prog=" + repr(prog) + ";"
+            "var target;"
+            "if(idx<0){target=tops[0]*prog;}"
+            "else if(idx>=tops.length-1){"
+            "var tail=Math.max(1,span-tops[tops.length-1]);"
+            "target=Math.min(span,tops[tops.length-1]+prog*tail);}"
+            "else{target=tops[idx]+prog*(tops[idx+1]-tops[idx]);}"
+            # 程序性滚动锁：WebKit 合成器异步滚动会让一次 scrollTo 产生
+            # 多条滞后 scroll 事件，逐帧上报会与 Python 侧回声抑制打架
+            # （1.18.32 实测：抑制窗首条命中即清除，后续滞后帧漏过、反向
+            # 纠Src形成拉扯）。锁内 send() 直接丢弃上报；连续源码拖动
+            # 不断续期锁，停手 200ms 后恢复 genuine 用户滚动的上报。
+            "window.__gsSyncLock=true;"
+            "clearTimeout(window.__gsSyncLockT);"
+            "window.__gsSyncLockT=setTimeout(function(){window.__gsSyncLock=false;},200);"
+            "window.scrollTo(0,target);"
+            "return true;})();"
+        )
+        self._view.evaluate_javascript(js, -1, None, None, None, None, None)
+
+    def scroll_to_heading(self, index: int, *, title: str | None = None,
+                          flash: bool = True) -> None:
+        """滚动到指定标题（大纲点击）。优先按标题文字匹配 DOM，避免序号偏移；页面未就绪时挂起。"""
         self._pending_heading = index
+        self._pending_heading_title = title
+        # flash 状态必须随 pending 挂起：_apply_pending_heading 在页面未就绪
+        # 时会延迟执行，否则延迟分支拿不到 flash（1.18.31 修复 NameError
+        # 导致源码→预览方向整条死掉的缺陷）。
+        self._pending_heading_flash = bool(flash)
         if not self._ready:
             self.keep_alive()
             return
@@ -131,10 +281,39 @@ class PreviewPane(Gtk.Box):
         if self._pending_heading is None or self._view is None or not self._ready:
             return
         index = self._pending_heading
+        title = getattr(self, "_pending_heading_title", None)
+        flash = self._pending_heading_flash
         self._pending_heading = None
+        self._pending_heading_title = None
+        # HTML 原文未注入 gscratchpadScrollToHeading，故内联等价逻辑：
+        # 先按标题文字精确匹配，匹配不到再回退 h1..h6 DOM 序号。
+        # flash=False 用于分屏同步的连续跟随（不闪黄底）。
+        js = (
+            "(function(){"
+            "const nodes=document.querySelectorAll('h1,h2,h3,h4,h5,h6');"
+            "if(!nodes.length)return false;"
+            "const want=" + json.dumps(title or "") + ";"
+            "let el=null;"
+            "if(want){for(const n of nodes){if(n.textContent.trim()===want){el=n;break;}}}"
+            "if(!el)el=nodes[Math.max(0,Math.min(" + str(index) + ",nodes.length-1))];"
+            "el.scrollIntoView({block:'start',behavior:'auto'});"
+            +("" if flash else "return true;")
+            + "el.style.transition='background-color .9s';"
+            "const original=el.style.backgroundColor;"
+            "el.style.backgroundColor='rgba(255, 200, 60, 0.28)';"
+            "setTimeout(function(){el.style.backgroundColor=original;},700);"
+            "return true;})();"
+        )
+        self._view.evaluate_javascript(js, -1, None, None, None, None, None)
+
+    def scroll_to_fraction(self, frac: float) -> None:
+        """按滚动比例定位（无标题文档的分屏同步兜底）。"""
+        frac = min(1.0, max(0.0, frac))
+        if self._view is None:
+            return
         self._view.evaluate_javascript(
-            "window.gscratchpadScrollToHeading && "
-            f"window.gscratchpadScrollToHeading({index});",
+            f"window.scrollTo(0, (document.documentElement.scrollHeight"
+            f"-window.innerHeight)*{frac});",
             -1, None, None, None, None, None,
         )
 
@@ -210,15 +389,20 @@ class PreviewPane(Gtk.Box):
 
     def render(self, text: str, fmt: str, *, force: bool = False,
                base_uri: str | None = None) -> None:
-        """渲染文本。fmt='txt' 纯文本；fmt='html' 直接载入原文；其余按 Markdown。"""
+        """渲染文本。html 直接载入原文；代码类 format 走 Pygments 整篇高亮；
+        md 按 Markdown；txt 及无 lexer 的格式按纯文本。"""
         if fmt == "html":
             # 用户自己写的完整 HTML：原文载入，不做任何加工
             html = text
-        elif fmt == "txt":
+        elif formats.lexer_for_format(fmt):
+            html = markdown_render.render_code(
+                text, formats.lexer_for_format(fmt), dark=self._dark
+            )
+        elif fmt == "md":
+            html = markdown_render.render_document(text, dark=self._dark)
+        else:
             body = f"<pre style='white-space:pre-wrap;font-family:inherit'>{_escape(text)}</pre>"
             html = markdown_render.wrap_plain(body, dark=self._dark)
-        else:
-            html = markdown_render.render_document(text, dark=self._dark)
 
         self._last_html = html
         self._last_base = base_uri or self._src_uri
@@ -250,7 +434,13 @@ class PreviewPane(Gtk.Box):
 
     def scroll_to_top(self) -> None:
         self._scroll = 0.0
-        self._restore_scroll()
+        if self._view is None:
+            return
+        # 平滑滚动（与源码视口补间一致的观感）
+        self._view.evaluate_javascript(
+            "window.scrollTo({top: 0, behavior: 'smooth'});",
+            -1, None, None, None, None, None,
+        )
 
 
 def _escape(text: str) -> str:

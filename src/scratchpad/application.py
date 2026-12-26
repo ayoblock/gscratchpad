@@ -23,42 +23,164 @@ _APP_CSS = """
   font-family: "Source Code Pro", "JetBrains Mono", "DejaVu Sans Mono", monospace;
   font-size: 11pt;
 }
-.scratchpad-tabbar { padding: 0 4px; }
+/* 三栏无缝配色：外侧栏浅灰，页内大纲 / 标签栏 / 正文全部用 @view_bg_color
+   （GtkSource.View 的 .view 与预览 HTML 的 --bg 均取此色；此前误用
+   @window_bg_color 导致 #fafafb 与正文 #ffffff 出现肉眼可见色差） */
+@define-color gs_sidebar_bg #f2f2f0;
+@define-color gs_editor_bg @view_bg_color;
+
+/* 标签栏上下边框线来自内部 .box 的 box-shadow / 背景，须命中 .box 才能去掉 */
+tabbar.scratchpad-tabbar {
+  padding: 0 4px;
+  border-top: none;
+  border-bottom: none;
+  box-shadow: none;
+  background: @gs_editor_bg;
+}
+tabbar.scratchpad-tabbar .box {
+  background-color: @gs_editor_bg;
+  color: @window_fg_color;
+  border: none;
+  box-shadow: none;
+}
+tabbar.scratchpad-tabbar tab,
+tabbar.scratchpad-tabbar tab:hover,
+tabbar.scratchpad-tabbar tab:active,
+tabbar.scratchpad-tabbar tab:checked {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+}
+/* 标签页之间的竖划线：保留，改为细短竖线、上下两端渐隐（覆盖主题通高分隔线） */
+tabbar.scratchpad-tabbar tabbox > separator {
+  min-width: 1px;
+  margin-top: 10px;
+  margin-bottom: 10px;
+  background-color: transparent;
+  background-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    alpha(@window_fg_color, 0.24) 50%,
+    transparent 100%
+  );
+}
+headerbar {
+  box-shadow: none;
+}
 tabbox > .tab-close-button { margin: 0; }
 window {
-  background: @window_bg_color;
+  background: @gs_editor_bg;
 }
 
 /* 标题栏「Aa」开关：尺寸与其它标题栏图标按钮统一（34×34）、不加粗。
    字重必须显式 normal——libadwaita 主题给所有 button 默认 bold（实测
    strings 提取规则：`…, button { min-height: 24px; … font-weight: bold; }`） */
 button.md-toggle {
-  min-width: 34px;
+  min-width: 30px;
   min-height: 34px;
   padding: 0;
   font-weight: normal;
 }
 
-/* 第二行 Markdown 工具栏（1.18.4，标题栏「Aa」开关控制常驻显示）：
+/* 标题栏模式按钮组、打字机入口与「Aa」开关：彻底去掉主题默认的灰底
+   与阴影。Yaru 按钮的灰底来自 background-color（此前只清了渐变/边框/
+   box-shadow 仍剩灰底），须一并置 transparent；Gtk.MenuButton 的可视
+   按钮是其内部 button 子节点，必须用 menubutton.md-header-btn > button
+   才能命中（写在 menubutton 节点上对内部按钮无效）。 */
+button.md-header-btn,
+menubutton.md-header-btn > button,
+button.md-header-btn:hover,
+button.md-header-btn:checked,
+button.md-header-btn:active,
+menubutton.md-header-btn > button:hover,
+menubutton.md-header-btn > button:checked,
+menubutton.md-header-btn > button:active {
+  box-shadow: none;
+  background-image: none;
+  background-color: transparent;
+  border-style: none;
+  outline: none;
+}
+/* 悬停/选中保留轻微 tint（扁平按钮惯例），模式指示不丢失 */
+button.md-header-btn:hover,
+menubutton.md-header-btn > button:hover {
+  background-color: alpha(currentColor, 0.06);
+}
+button.md-header-btn:checked,
+menubutton.md-header-btn > button:checked {
+  background-color: alpha(currentColor, 0.12);
+}
+
+/* 第二行 Markdown 工具栏（标题栏「Aa」开关控制常驻显示）：
    底色用 @window_bg_color 随编辑器明暗主题变化，下缘细分隔线；
-   字号继承系统默认（与标签栏一致），字重显式 normal（同上根因） */
+   全部纯图标按钮，统一 28×28、无文字内边距，组间细竖线分隔 */
 .md-row {
-  background-color: @window_bg_color;
+  background-color: @gs_editor_bg;
   color: @window_fg_color;
-  border-bottom: 1px solid alpha(@window_fg_color, 0.12);
-  padding: 5px 8px;
+  border-bottom: none;
+  padding: 4px 6px;
 }
 .md-row button {
-  min-width: 0;
-  padding: 3px 10px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
   margin: 0;
   font-weight: normal;
+  border-radius: 6px;
 }
 .md-row button:hover {
   background-color: alpha(@window_fg_color, 0.08);
 }
+.md-row .md-row-sep {
+  background-color: alpha(@window_fg_color, 0.16);
+  min-width: 1px;
+  margin: 4px 5px;
+}
+.md-row-scroll scrollbar {
+  opacity: 0;
+}
 
-/* 悬浮侧边栏：圆角卡片 + 阴影，浮在正文之上，开关时不改变编辑区宽度 */
+/* 页内大纲栏（方案 B）：与正文同底色、无边框阴影，真正无缝，可拖拽调宽 */
+.outline-inline {
+  background: @gs_editor_bg;
+  border: none;
+  box-shadow: none;
+}
+.outline-inline-content {
+  padding: 0 2px;
+}
+/* 原生停靠侧栏：浅灰底、无边框阴影，随正文挤压 */
+.sidebar-dock {
+  background: @gs_sidebar_bg;
+  border: none;
+  box-shadow: none;
+}
+/* 两个可拖拽 Paned 的分隔柄完全透明（保留 6px 拖拽热区），覆盖主题背景线与宽柄 */
+paned.dock-paned.horizontal > separator,
+paned.outline-paned.horizontal > separator,
+paned.dock-paned.horizontal > separator:selected,
+paned.outline-paned.horizontal > separator:selected,
+paned.dock-paned.horizontal > separator.wide,
+paned.outline-paned.horizontal > separator.wide {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  min-width: 6px;
+  margin: 0;
+  padding: 0;
+}
+paned.dock-paned.horizontal > separator:dir(ltr),
+paned.outline-paned.horizontal > separator:dir(ltr) {
+  margin: 0;
+  padding: 0;
+}
+/* 深色主题下外栏保持浅灰的相对层次；页内大纲始终与正文同色 */
+window.dark .sidebar-dock { background: #2c2c2a; }
+@media (prefers-color-scheme: dark) {
+  .sidebar-dock { background: #2c2c2a; }
+}
+/* 旧悬浮卡片样式保留兼容，不再用于大纲 */
 .sidebar-float {
   background: @sidebar_bg_color;
   border: 1px solid alpha(@window_fg_color, 0.12);
@@ -68,9 +190,49 @@ button.md-toggle {
 .gscratchpad-sidebar {
   padding: 4px 2px 2px 2px;
 }
-.sidebar-float list.navigation-sidebar {
+.outline-inline list.navigation-sidebar,
+.sidebar-float list.navigation-sidebar,
+.sidebar-dock list.navigation-sidebar {
   background: transparent;
 }
+/* 大纲顶部「- 全折」「+ 全展」与条目折叠开关：扁平小按钮，去主题默认粗体/阴影 */
+.outline-act,
+.outline-toggle {
+  min-width: 0;
+  min-height: 22px;
+  padding: 1px 5px;
+  margin: 0;
+  font-weight: normal;
+  border-radius: 5px;
+  box-shadow: none;
+  background-image: none;
+  background-color: transparent;
+  border-style: none;
+  outline: none;
+}
+.outline-act label,
+.outline-toggle label {
+  font-weight: normal;
+  font-size: 11px;
+}
+.outline-toggle {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+}
+.outline-act .outline-act-icon,
+.outline-toggle label {
+  font-weight: bold;
+}
+.outline-act:hover,
+.outline-toggle:hover {
+  background-color: alpha(@window_fg_color, 0.08);
+}
+.outline-act:active,
+.outline-toggle:active {
+  background-color: alpha(@window_fg_color, 0.14);
+}
+
 /* 磁盘树：普通 Box 里的行（不用 ListBox，见 sidebar.py 里的说明） */
 .disk-tree {
   padding: 2px 4px;
@@ -103,6 +265,52 @@ button.md-toggle {
 }
 .hit-file-head {
   min-height: 28px;
+}
+
+/* 1.18.30 状态栏压缩：主题给所有 button 默认 min-height 24px + 上下
+   padding，是状态栏高度的主项；收到 20px 高、无纵向 padding，条状
+   容器上下边距也从 4px 收到 2px。Yaru 的 .toolbar 类自带约 6px 纵向
+   padding（实测条状高度 38 = 按钮 22 + 类 padding 12 + 边距 4），
+   必须显式覆盖为 0，否则按钮压了条形不变。 */
+.scratchpad-statusbar {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.scratchpad-statusbar button,
+.scratchpad-statusbar menubutton > button {
+  min-height: 20px;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 1px;
+  margin-bottom: 1px;
+}
+.scratchpad-statusbar label {
+  font-size: 12px;
+}
+/* 1.18.36：Ctrl+K 命中设置项后短暂高亮对应行 */
+.settings-focus-highlight {
+  background: alpha(@accent_color, 0.22);
+}
+
+/* 1.18.38 压缩标题栏左右图标间距：Yaru 给 headerbar 按钮默认 min-width 34px，
+   收至 30px、去左右 padding，配合 window.py 把 start/end Box spacing 收到 0。
+   窗口控件（最小化/最大化/关闭）保持 34px 不变，避免系统标题栏按钮变形。 */
+headerbar.gs-header button,
+headerbar.gs-header menubutton > button {
+  min-width: 30px;
+  padding-left: 0;
+  padding-right: 0;
+}
+headerbar.gs-header windowcontrols button {
+  min-width: 34px;
+}
+
+/* 1.18.38 缩小大纲行距：Yaru 的 .navigation-sidebar > row 默认
+   min-height:36px + margin-bottom:2px，配合 OutlineRow 上下 4px margin 偏高；
+   大纲列表统一收到 26px 行高、行间 0，条目 Box 上下边距在代码里收至 1px。 */
+list.navigation-sidebar.outline-list > row {
+  min-height: 26px;
+  margin: 0 8px 0;
 }
 """
 
@@ -295,13 +503,13 @@ class ScratchpadApp(Adw.Application):
 
     def _show_about(self) -> None:
         dialog = Adw.AboutDialog(
-            application_name="Gscratchpad",
+            application_name=paths.APP_NAME,
             application_icon=paths.APP_ID,
-            developer_name="Gscratchpad contributors",
+            developer_name="Inksolk contributors",
             version=paths.APP_VERSION,
             website="https://example.invalid/gscratchpad",
             issue_url="https://example.invalid/gscratchpad/issues",
-            copyright="© 2026 Gscratchpad contributors",
+            copyright="© 2026 Inksolk contributors",
             license_type=Gtk.License.MIT_X11,
         )
         dialog.add_acknowledgement_section("技术栈", ["GTK4", "libadwaita", "GtkSourceView 5", "WebKitGTK 6.0", "SQLite"])
