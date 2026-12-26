@@ -1943,6 +1943,13 @@ class ScratchpadWindow(Adw.ApplicationWindow):
     def _on_mode_toggled(self, button, mode: str) -> None:
         if button.get_active():
             self.set_mode(mode)
+        elif mode == self.mode:
+            # 点击已激活的模式按钮：GTK 会把 ToggleButton 置回未选中态，
+            # 三个按钮全部熄灭（当前模式灰底消失）。当前模式必须恒选中，
+            # block 回调后立即恢复 active，避免再次触发 set_mode。
+            button.handler_block_by_func(self._on_mode_toggled)
+            button.set_active(True)
+            button.handler_unblock_by_func(self._on_mode_toggled)
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode

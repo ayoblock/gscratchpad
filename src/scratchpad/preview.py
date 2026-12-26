@@ -125,7 +125,7 @@ class PreviewPane(Gtk.Box):
 
     # ------------------------------------------------------------------ 内部
 
-    # 预览块工具条（代码块 / 引用块右上角悬浮按钮）：
+    # 预览块工具条（代码块 / 引用块上方右对齐按钮排）：
     # - 代码块：「换行」= 块内自动换行开关（white-space pre ↔ pre-wrap，长行折行不横滚）+「复制」；
     # - 引用块：仅「复制」（引用块本身自动换行，无换行按钮）；复制均为无格式纯文本，
     #   经 UserContentManager 消息回 Python 侧 Gdk.Clipboard（比 WebKit 内置 clipboard API 稳）。
@@ -138,9 +138,9 @@ class PreviewPane(Gtk.Box):
         "b.type='button';b.className='gs-blk-btn';b.textContent=label;return b;}"
         "function wrapAround(el){var w=document.createElement('div');"
         "w.className='gs-blockwrap';"
-        "if(el.parentNode)el.parentNode.insertBefore(w,el);w.appendChild(el);"
+        "if(el.parentNode)el.parentNode.insertBefore(w,el);"
         "var bar=document.createElement('div');bar.className='gs-blockbtns';"
-        "w.appendChild(bar);return bar;}"
+        "w.appendChild(bar);w.appendChild(el);return bar;}"
         "function copyVia(el,text,btn){"
         "try{window.webkit.messageHandlers.blockcopy.postMessage("
         "JSON.stringify({text:text||''}));"
@@ -177,20 +177,22 @@ class PreviewPane(Gtk.Box):
         "copyVia(n,plainText(n),ev.currentTarget);});})(q,cb2);"
         "bar2.appendChild(cb2);}}"
         "function boot(){enhance();"
-        "window.addEventListener('load',enhance);"
-        "setTimeout(enhance,600);setTimeout(enhance,1500);}"
+        "var t=null;"
+        "new MutationObserver(function(){if(t)clearTimeout(t);"
+        "t=setTimeout(enhance,80);})"
+        ".observe(document.documentElement,{childList:true,subtree:true});"
+        "window.addEventListener('load',enhance);}"
         "boot();})();"
     )
 
-    # 按钮样式：跟随预览页明暗 CSS 变量（--fg/--bg），半透明不抢眼
+    # 按钮样式：跟随预览页明暗 CSS 变量（--fg/--bg），半透明不抢眼。
+    # 工具条在文档流内、位于块上方右对齐（非绝对定位）——悬浮式按钮会压在
+    # 代码块横向内容 / 引用块长行文字底下，无法用 padding 预留可视右缘空间。
     _BLOCK_TOOLBAR_CSS = (
-        ".gs-blockwrap{position:relative;}"
-        ".gs-blockbtns{position:absolute;top:6px;right:6px;display:flex;gap:4px;z-index:2;}"
+        ".gs-blockbtns{display:flex;justify-content:flex-end;gap:4px;margin-bottom:4px;}"
         ".gs-blk-btn{font:11px/1 sans-serif;padding:3px 8px;border-radius:5px;cursor:pointer;"
         "border:1px solid var(--fg);background:var(--bg);color:var(--fg);opacity:.55;}"
         ".gs-blk-btn.gs-blk-on{opacity:1;background:var(--fg);color:var(--bg);}"
-        ".gs-blockwrap > pre{padding-right:96px;}"
-        ".gs-blockwrap > blockquote{padding-right:70px;}"
     )
 
     def _ensure_view(self) -> WebKit.WebView:

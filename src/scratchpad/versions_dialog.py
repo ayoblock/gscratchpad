@@ -43,11 +43,8 @@ class VersionDiffWindow(Adw.Window):
         header = Adw.HeaderBar()
         self._title = Adw.WindowTitle(title="版本对比", subtitle=f"{left_label} ↔ {right_label}")
         header.set_title_widget(self._title)
-        close_btn = Gtk.Button(
-            icon_name="window-close-symbolic", tooltip_text="关闭对比窗口"
-        )
-        close_btn.connect("clicked", lambda *_: self.close())
-        header.pack_end(close_btn)
+        # 不手动加关闭按钮：Adw.Window 的 CSD 标题栏右侧自带系统关闭按钮，
+        # 再 pack_end 一个会出现两个 X（与设置弹框 1.18.38 同款问题）。
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(header)
