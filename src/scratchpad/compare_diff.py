@@ -88,6 +88,55 @@ def build_diff(left_text: str, right_text: str) -> DiffResult:
     return result
 
 
+def extract_hunks(rows: list[DiffRow]) -> list[tuple[int, int]]:
+    """差异块提取：对齐行表中连续非 equal 段的行索引区间 [start, end)。
+
+    「跳转差异」与「只看差异」共用的定位基础；left 行表即可代表整块
+    （equal 两侧行一致，delete/insert/empty 段左右成对出现）。
+    """
+    hunks: list[tuple[int, int]] = []
+    start: int | None = None
+    for i, row in enumerate(rows):
+        if row.kind != "equal":
+            if start is None:
+                start = i
+        elif start is not None:
+            hunks.append((start, i))
+            start = None
+    if start is not None:
+        hunks.append((start, len(rows)))
+    return hunks
+
+
+def filter_rows_context(
+    result: DiffResult, context: int = 3
+) -> tuple[list[DiffRow], list[DiffRow]]:
+    """只看差异：两侧联合过滤，仅保留差异块及其上下各 context 行。
+
+    按**同一份行索引集合**分别取左右行，对齐关系（两侧行数恒等、行号
+    对应）不破坏；相邻差异块间隔 ≤ 2*context 时合并为一个保留区间
+    （git diff -U 风格）。无差异时原样返回。行号仍为原始 1 基行号。
+    """
+    hunks = extract_hunks(result.left)
+    if not hunks:
+        return list(result.left), list(result.right)
+    ranges: list[tuple[int, int]] = []
+    cs, ce = hunks[0]
+    for s, e in hunks[1:]:
+        if s - ce <= 2 * context:
+            ce = max(ce, e)
+        else:
+            ranges.append((cs, ce))
+            cs, ce = s, e
+    ranges.append((cs, ce))
+    n = len(result.left)
+    keep: set[int] = set()
+    for s, e in ranges:
+        keep.update(range(max(0, s - context), min(n, e + context)))
+    ordered = sorted(keep)
+    return [result.left[i] for i in ordered], [result.right[i] for i in ordered]
+
+
 def read_document_text(path, *, max_bytes: int = 20 * 1024 * 1024) -> str:
     """读取磁盘文本文件：依次尝试 UTF-8(BOM) / GB18030 / UTF-16，失败按替换解码。"""
     from pathlib import Path

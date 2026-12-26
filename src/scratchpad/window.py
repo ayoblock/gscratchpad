@@ -1077,6 +1077,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                         self.set_wrap,
                     ),
                     ToggleSetting(
+                        "code_block_wrap", "代码块自动换行", "预览页代码块默认折行，长行不横向滚动",
+                        lambda: self._code_block_wrap,
+                        self.set_code_block_wrap,
+                    ),
+                    ToggleSetting(
                         "scroll_sync", "分屏滚动同步", "关闭时源码与预览互不带动",
                         self._scroll_sync_on,
                         self.set_scroll_sync,
@@ -1287,6 +1292,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.add_action(wrap_action)
         self._wrap_action = wrap_action
         add("toggle-wrap", lambda *_: self.set_wrap(not self._wrap_on()))
+        # 代码块自动换行全局默认（1.18.43）：默认关（现状不折行），永久生效
+        self._code_block_wrap = (self.store.get_meta("code_block_wrap", "0") or "0") == "1"
         # 状态栏「换行」按钮与动作状态对齐（_build_statusbar 先于本方法构建）
         if self.wrap_button is not None:
             self.wrap_button.set_active(saved_wrap)
@@ -1532,6 +1539,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._apply_typewriter_state(page)
         self._apply_wrap_state(page)
         self._apply_scroll_sync_state(page)
+        self._apply_code_block_wrap_state(page)
         self._restore_cursor(page)
         page.connect("edited", self._on_page_edited, page)
         page.connect("stats-changed", self._on_page_stats, page)
@@ -2110,6 +2118,20 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if action is None:
             return
         page.set_scroll_sync(action.get_state().get_boolean())
+
+    # ---- 代码块自动换行（1.18.43，设置「编辑与滚动」）
+
+    def set_code_block_wrap(self, on: bool, *, persist: bool = True) -> None:
+        """开关代码块自动换行：应用到所有标签页预览并持久化。"""
+        self._code_block_wrap = bool(on)
+        for page in self._pages.values():
+            page.set_code_block_wrap(self._code_block_wrap)
+        if persist:
+            self.store.set_meta("code_block_wrap", "1" if on else "0", wait=True)
+
+    def _apply_code_block_wrap_state(self, page: EditorPage) -> None:
+        """新建 / 恢复标签页时套用全局代码块自动换行状态。"""
+        page.set_code_block_wrap(getattr(self, "_code_block_wrap", False))
 
     def _on_sync_button(self, button) -> None:
         """状态栏「同步」按钮 → 动作（避免按钮与动作互相回写造成循环）。"""
@@ -3306,6 +3328,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._apply_typewriter_state(page)
         self._apply_wrap_state(page)
         self._apply_scroll_sync_state(page)
+        self._apply_code_block_wrap_state(page)
         self._restore_cursor(page)
         page.connect("edited", self._on_page_edited, page)
         page.connect("stats-changed", self._on_page_stats, page)

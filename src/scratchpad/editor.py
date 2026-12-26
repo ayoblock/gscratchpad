@@ -855,6 +855,10 @@ class EditorPage(Gtk.Box):
                         pass
                     setattr(self, key, None)
 
+    def set_code_block_wrap(self, on: bool) -> None:
+        """代码块自动换行全局默认 → 预览面板（1.18.43）。"""
+        self.preview.set_code_block_wrap(on)
+
     def _sync_src_ys(self) -> list[float]:
         """编辑器侧锚点表：每条标题行的视口 y 像素（升序）。
 

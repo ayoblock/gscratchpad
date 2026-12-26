@@ -113,6 +113,9 @@ class PreviewPane(Gtk.Box):
         self._ready = False  # 页面脚本就绪前，大纲滚动先挂起
         # 分屏滚动同步：由 EditorPage 注入的回调 (idx, frac)；None = 未接线
         self.scroll_listener = None
+        # 代码块自动换行全局默认（1.18.43）：False = 现状（不折行，横向滚动）
+        self._code_block_wrap = False
+        self._code_wrap_script = None
 
         self._placeholder = Gtk.Label(
             label="预览将在此处显示", css_classes=["dim-label"], vexpand=True, hexpand=True
@@ -164,6 +167,7 @@ class PreviewPane(Gtk.Box):
         "p.style.whiteSpace=on?'':'pre-wrap';"
         "ev.currentTarget.classList.toggle('gs-blk-on',!on);});})(pre);"
         "bar.appendChild(wb);"
+        "if(window.__gsCodeWrap===true){p.style.whiteSpace='pre-wrap';wb.classList.add('gs-blk-on');}"
         "var cb=mkbtn('复制');"
         "(function(c,b){cb.addEventListener('click',function(ev){ev.stopPropagation();"
         "copyVia(c,c.textContent||'',ev.currentTarget);});})(code,cb);"
@@ -230,6 +234,19 @@ class PreviewPane(Gtk.Box):
         # 预览块工具条（代码块换行/复制、引用块复制）：每次加载结束时执行
         manager.register_script_message_handler("blockcopy")
         manager.connect("script-message-received::blockcopy", self._on_block_copy_message)
+        # 代码块自动换行全局默认（1.18.43）：START 级脚本在每个文档加载前
+        # 写入 window.__gsCodeWrap，块工具条 enhance() 据此设初始折行态；
+        # 开关切换时用 set_code_block_wrap 换脚本并即时作用当前页面。
+        self._code_wrap_script = None
+        if self._code_block_wrap:
+            self._code_wrap_script = WebKit.UserScript.new(
+                "window.__gsCodeWrap=true;",
+                WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit.UserScriptInjectionTime.START,
+                None,
+                None,
+            )
+            manager.add_script(self._code_wrap_script)
         manager.add_script(
             WebKit.UserScript.new(
                 self._BLOCK_TOOLBAR_JS,
@@ -286,6 +303,43 @@ class PreviewPane(Gtk.Box):
             return
         self._view.evaluate_javascript(
             f"window.scrollTo(0, {self._scroll});", -1, None, None, None, None, None
+        )
+
+    def set_code_block_wrap(self, on: bool) -> None:
+        """代码块自动换行全局默认（1.18.43，设置「编辑与滚动」）。
+
+        - 换 START 级 UserScript（window.__gsCodeWrap），后续每次文档加载
+          由块工具条 enhance() 据此设初始折行态；
+        - 同时即时作用当前页面：已增强的 pre 同步改 white-space 与按钮态。
+        """
+        on = bool(on)
+        self._code_block_wrap = on
+        view = self._view
+        if view is None:
+            return
+        ucm = view.get_user_content_manager()
+        if self._code_wrap_script is not None:
+            ucm.remove_script(self._code_wrap_script)
+        self._code_wrap_script = WebKit.UserScript.new(
+            f"window.__gsCodeWrap={'true' if on else 'false'};",
+            WebKit.UserContentInjectedFrames.ALL_FRAMES,
+            WebKit.UserScriptInjectionTime.START,
+            None,
+            None,
+        )
+        ucm.add_script(self._code_wrap_script)
+        ws = "'pre-wrap'" if on else "''"
+        view.evaluate_javascript(
+            "(function(){window.__gsCodeWrap=" + ("true" if on else "false") + ";"
+            "var pres=document.querySelectorAll('.gs-blockwrap > pre');"
+            "for(var i=0;i<pres.length;i++){var p=pres[i];"
+            "var bar=p.parentNode?p.parentNode.firstChild:null;"
+            "var b=bar&&bar.classList&&bar.classList.contains('gs-blockbtns')"
+            "?bar.firstElementChild:null;"
+            "if(!b||b.textContent!=='换行')continue;"
+            "p.style.whiteSpace=" + ws + ";"
+            "b.classList.toggle('gs-blk-on'," + ("true" if on else "false") + ");}})()",
+            -1, None, None, None, None, None,
         )
 
     def _on_ready(self, _manager, _result) -> None:

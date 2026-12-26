@@ -2,7 +2,8 @@
 
 - VersionsDialog：列出某文档的全部快照（时间倒序），支持「对比」「恢复」。
 - VersionDiffWindow：当前内容 ↔ 选中快照的双栏只读 diff，复用 compare 的
-  配色与 compare_diff 的对齐行表。
+  配色与 compare_diff 的对齐行表；只看差异 / 跳转差异 / 滚动联动由
+  diff_nav.DiffNavController 提供（1.18.43，与文档对比窗口共用）。
 """
 
 from __future__ import annotations
@@ -12,11 +13,12 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gtk  # noqa: E402
 
 from . import compare_diff  # noqa: E402
 from . import versions as _versions  # noqa: E402
 from .compare import _COLORS, _rgba  # noqa: E402
+from .diff_nav import DiffNavController  # noqa: E402
 
 
 def _human_size(n: int) -> str:
@@ -61,12 +63,34 @@ class VersionDiffWindow(Adw.Window):
         area.append(right_scroller)
         root.append(area)
 
+        self._nav = DiffNavController(
+            self.left_view, self.right_view, left_scroller, right_scroller
+        )
+        header.pack_start(self._nav.controls)
+        self._install_keys()
+
         self._result = compare_diff.build_diff(left_text, right_text)
         self._apply_tags()
-        self._render(self.left_view.get_buffer(), self._result.left)
-        self._render(self.right_view.get_buffer(), self._result.right)
+        self._nav.set_result(self._result)
         self._title.set_subtitle(f"{left_label} ↔ {right_label} · {self._result.summary}")
         self.set_content(root)
+
+    def _install_keys(self) -> None:
+        """Alt+↑/↓ 跳转差异（窗口级，循环回绕）。"""
+        ec = Gtk.EventControllerKey.new()
+        self.add_controller(ec)
+        ec.connect("key-pressed", self._on_key_pressed)
+
+    def _on_key_pressed(self, _ctrl, keyval, _keycode, state) -> bool:
+        if not (state & Gdk.ModifierType.ALT_MASK):
+            return False
+        if keyval == Gdk.KEY_Down:
+            self._nav.jump(1)
+            return True
+        if keyval == Gdk.KEY_Up:
+            self._nav.jump(-1)
+            return True
+        return False
 
     def _make_view(self) -> Gtk.TextView:
         return Gtk.TextView(
@@ -89,18 +113,6 @@ class VersionDiffWindow(Adw.Window):
             for kind, rgba in palette.items():
                 if table.lookup(kind) is None:
                     buf.create_tag(kind, background_rgba=_rgba(rgba))
-
-    @staticmethod
-    def _render(buf: Gtk.TextBuffer, rows) -> None:
-        buf.set_text("")
-        it = buf.get_start_iter()
-        for row in rows:
-            no = f"{row.line_no:>5}" if row.line_no is not None else "     "
-            line = f"{no} │ {row.text}\n"
-            if row.kind in ("delete", "insert", "empty"):
-                buf.insert_with_tags_by_name(it, line, row.kind)
-            else:
-                buf.insert(it, line)
 
 
 class VersionsDialog(Adw.Dialog):
