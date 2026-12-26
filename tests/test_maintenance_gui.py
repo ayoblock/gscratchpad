@@ -169,8 +169,9 @@ class MaintenanceGuiTest:
             for cmd in section.items
         ]
         self.out["menu_purge"] = any("清除已关闭的笔记" in text for text in labels)
-        self.out["menu_maintenance"] = any("清理孤儿文件" in text for text in labels)
-        self.out["menu_autohide"] = any("自动隐藏" in text for text in labels)
+        self.out["menu_maintenance"] = any("清理并压缩数据库" in text for text in labels)
+        # 1.18.14 起「侧栏：…」命令从菜单移除，自动隐藏动作仍保留
+        self.out["menu_autohide_removed"] = not any("自动隐藏" in text for text in labels)
         self.finish()
 
     # ---- 工具 ----

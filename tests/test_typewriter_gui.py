@@ -1,19 +1,19 @@
 """打字机模式端到端测试：光标行固定于视口百分比、抑制路径、边界钳制、
-持久化、入口按钮位置、段落遮罩（TextTag）。
+持久化、入口按钮位置、行遮罩（TextTag）。
 
 用法：/usr/bin/python3 tests/test_typewriter_gui.py
 输出 JSON（ensure_ascii=False），全部断言为 true 即通过。独立 APP_ID + 临时
 XDG_DATA_HOME。居中断言允许 ±2 行高（margin 与取整）。
 
 场景：
-1. 动作注册（含 paragraph-dim / typewriter-align）+ 按钮位于写作模式右侧；
+1. 动作注册（含 paragraph-dim / typewriter-align）+ 与设置宽度合并为单一入口（打字机图标、百分比全平铺）；
 2. align=50：光标行滚到视口垂直中心（±2 行高）；
 3. 首行 / 末行钳制；
 4. 拖选抑制（滚动与遮罩刷新都暂停）；
 5. 关闭后不滚；
 6. 新建标签页自动带三项状态（跟随 / 位置 / 遮罩）；
 7. align=33：光标行落在视口约 1/3 处（0.28~0.42）；
-8. 段落遮罩：普通段落 / 标题 / 围栏代码块各自成段，段外打 tag、段内不打；
+8. 行遮罩：仅光标行清晰，其余所有行（含相邻非空行 / 标题 / 围栏块）都打 tag；
 9. 选区抑制：选区期间遮罩保持上一次状态；
 10. 关闭遮罩后 tag 全部移除；
 11. 与写作模式 75% 叠加正交；快捷键 Ctrl+Shift+T 可解析。
@@ -145,19 +145,34 @@ class TypewriterTest:
         self.out["align_default_33"] = (
             w._align_action.get_state().get_string() == "33"
         )
-        # 按钮位于写作模式右侧（同组相邻）
+        # 设置宽度与打字机模式已合并为单一入口（仅一个 typewriter_button，无 writing_button）
         child = w.mode_box.get_first_child()
         names = []
         while child is not None:
-            names.append(child is w.writing_button and "writing"
-                         or child is w.typewriter_button and "typewriter" or "other")
+            names.append("typewriter" if child is w.typewriter_button else "other")
             child = child.get_next_sibling()
-        try:
-            self.out["button_after_writing"] = (
-                names.index("typewriter") == names.index("writing") + 1
-            )
-        except ValueError:
-            self.out["button_after_writing"] = False
+        self.out["single_merged_button"] = names.count("typewriter") == 1
+        self.out["writing_button_removed"] = not hasattr(w, "writing_button")
+        self.out["merged_icon"] = w.typewriter_button.get_icon_name() == "input-keyboard-symbolic"
+
+        # 菜单内全部百分比选项平铺在一级（仅 section 分组，无 submenu 子菜单）
+        model = w.typewriter_button.get_menu_model()
+        labels, has_submenu = [], False
+        for i in range(model.get_n_items()):
+            if model.get_item_link(i, "submenu") is not None:
+                has_submenu = True
+            sec = model.get_item_link(i, "section")
+            target = sec if sec is not None else model
+            for j in range(target.get_n_items()):
+                v = target.get_item_attribute_value(j, "label", GLib.VariantType.new("s"))
+                if v is not None:
+                    labels.append(v.get_string())
+        self.out["merged_menu_no_submenu"] = not has_submenu
+        self.out["merged_menu_flat_pcts"] = all(
+            any(s in lab for lab in labels)
+            for s in ("视口 25%", "视口 33%", "视口 50%", "视口 66%", "视口 75%",
+                      "居中 85%", "居中 75%", "居中 50%", "关闭（满宽）")
+        )
         GLib.timeout_add(400, self.s1_align50)
         return False
 
@@ -281,67 +296,70 @@ class TypewriterTest:
         self.out["dim_state_on"] = w._paragraph_dim()
         self.out["dim_meta_saved"] = w.store.get_meta("paragraph_dim", "0") == "1"
         page.buffer.set_text(PARA)
-        self._place_line(page, 4)   # 第二段（行 3~5）
+        self._place_line(page, 4)   # 第二段第二行（行 4）
         return self._after_idle(self.s9b_check_dim)
 
     def s9b_check_dim(self) -> bool:
         page = self.page
-        # 段外（第一段、标题、围栏块、第三段、段间空行）都应打上遮罩 tag
+        # 按行遮罩：仅光标行 4 清晰，相邻非空行 3/5 与其它所有行都打 tag
+        self.out["dim_current_clear"] = not self._line_has_tag(page, 4)
+        self.out["dim_neighbor_tagged"] = (
+            self._line_has_tag(page, 3) and self._line_has_tag(page, 5)
+        )
+        self.out["dim_all_others_tagged"] = all(
+            self._line_has_tag(page, ln) for ln in range(15) if ln != 4
+        )
         self.out["dim_para1_tagged"] = self._line_has_tag(page, 0)
         self.out["dim_gap_tagged"] = self._line_has_tag(page, 2)
-        # 当前段落（行 3~5）保持清晰
-        self.out["dim_current_clear"] = not any(
-            self._line_has_tag(page, ln) for ln in (3, 4, 5)
-        )
-        # 标题自成一段、围栏块自成一段 → 都在段外，被遮罩
         self.out["dim_heading_tagged"] = self._line_has_tag(page, 7)
         self.out["dim_fence_tagged"] = self._line_has_tag(page, 10)
-        self.out["dim_para3_tagged"] = self._line_has_tag(page, 13)
+        self.out["dim_para3_tagged"] = self._line_has_tag(page, 14)
         return self._after_idle(self.s10_dim_in_fence)
 
     def s10_dim_in_fence(self) -> bool:
         page = self.page
-        # 光标移进围栏块：围栏块（行 9~12）整段清晰，其余被遮罩
+        # 光标移进围栏块内的行 10：仅行 10 清晰，其余围栏行也被遮罩
         self._place_line(page, 10)
         return self._after_idle(self.s10b_check)
 
     def s10b_check(self) -> bool:
         page = self.page
-        self.out["fence_current_clear"] = not any(
-            self._line_has_tag(page, ln) for ln in (9, 10, 11, 12)
+        self.out["fence_current_clear"] = not self._line_has_tag(page, 10)
+        self.out["fence_other_lines_tagged"] = all(
+            self._line_has_tag(page, ln) for ln in (9, 11, 12)
         )
         self.out["fence_para2_tagged"] = self._line_has_tag(page, 3)
         return self._after_idle(self.s11_dim_selection_pause)
 
     def s11_dim_selection_pause(self) -> bool:
         page = self.page
-        # 先把光标放到第三段（行 13，段落区间 (13,14)），让 sig 固化
-        self._place_line(page, 13)
+        # 先把光标放到第三段第一行（行 14，清晰区间 (14,15)），让 sig 固化
+        self._place_line(page, 14)
         return self._after_idle(self.s11b_make_selection)
 
     def s11b_make_selection(self) -> bool:
         page = self.page
-        self.out["sig_before_sel"] = page._dim_sig == (13, 14)
+        self.out["sig_before_sel"] = page._dim_sig == (14, 15)
         ok1, a = page.buffer.get_iter_at_line(9)
         ok2, b = page.buffer.get_iter_at_line(12)
-        page.buffer.select_range(a, b)   # 选区落点行 11，选区非空 → 刷新被抑制
+        page.buffer.select_range(a, b)   # 选区非空 → 刷新被抑制
         return self._after_idle(self.s11c_check_pause)
 
     def s11c_check_pause(self) -> bool:
         page = self.page
-        # 抑制生效：sig 仍是 (13, 14)，围栏行 9 仍带旧遮罩、行 13 仍清晰
-        self.out["dim_sig_frozen"] = page._dim_sig == (13, 14)
+        # 抑制生效：sig 仍是 (14, 15)，围栏行 9 仍带旧遮罩、行 14 仍清晰
+        self.out["dim_sig_frozen"] = page._dim_sig == (14, 15)
         self.out["fence9_kept_tagged"] = self._line_has_tag(page, 9)
-        self.out["para3_kept_clear"] = not self._line_has_tag(page, 13)
+        self.out["line14_kept_clear"] = not self._line_has_tag(page, 14)
         page.buffer.place_cursor(page.buffer.get_start_iter())  # 解除选区
         return self._after_idle(self.s11d_check_refresh)
 
     def s11d_check_refresh(self) -> bool:
         page = self.page
-        # 选区解除后恢复刷新：光标在第一段（行 0~1）→ 段外全部遮罩
-        self.out["refresh_resumed_sig"] = page._dim_sig == (0, 2)
-        self.out["refresh_para1_clear"] = not self._line_has_tag(page, 0)
-        self.out["refresh_para3_tagged"] = self._line_has_tag(page, 13)
+        # 选区解除后恢复刷新：光标在行 0 → 仅行 0 清晰，其余全部遮罩
+        self.out["refresh_resumed_sig"] = page._dim_sig == (0, 1)
+        self.out["refresh_line0_clear"] = not self._line_has_tag(page, 0)
+        self.out["refresh_line14_tagged"] = self._line_has_tag(page, 14)
         return self._after_idle(self.s12_dim_off)
 
     def s12_dim_off(self) -> bool:
@@ -350,8 +368,8 @@ class TypewriterTest:
         self.out["dim_state_off"] = not w._paragraph_dim()
         self.out["dim_meta_off"] = w.store.get_meta("paragraph_dim", "1") == "0"
         page = self.page
-        self.out["dim_cleared_para1"] = not self._line_has_tag(page, 0)
-        self.out["dim_cleared_para3"] = not self._line_has_tag(page, 13)
+        self.out["dim_cleared_line0"] = not self._line_has_tag(page, 0)
+        self.out["dim_cleared_line14"] = not self._line_has_tag(page, 14)
         return self._after_idle(self.s13_writing_combo)
 
     def s13_writing_combo(self) -> bool:

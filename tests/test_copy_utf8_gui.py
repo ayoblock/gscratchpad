@@ -182,7 +182,13 @@ class CopyUtf8Test:
         self.at(0.2, self.s7_ctrlc_outside_check)
 
     def s7_ctrlc_outside_check(self) -> None:
-        self.out["search_entry_has_focus"] = bool(self.page.search_entry.has_focus())
+        # GTK4 语义：SearchEntry 聚焦时焦点在其内部 Gtk.Text 委托上，
+        # has_focus() 只查自身节点会误判 false，须按「有效焦点」判断。
+        e = self.page.search_entry
+        dlg = e.get_delegate() if hasattr(e, "get_delegate") else None
+        self.out["search_entry_has_focus"] = bool(
+            e.has_focus() or (dlg is not None and dlg.has_focus())
+        )
         intercepted = self.w()._on_window_key(
             None, Gdk.KEY_c, 0, Gdk.ModifierType.CONTROL_MASK
         )

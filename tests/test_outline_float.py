@@ -1,11 +1,11 @@
-"""右侧大纲浮层 GUI 冒烟测试（1.18.5，方案 A）。
+"""页内大纲栏 GUI 冒烟测试（方案 B，替换原右侧浮层）。
 
-覆盖（用户拍板：互斥 / 跳转不收起 / F8）：
-- 标题栏「大纲」开关（排在 Aa 左侧、默认关闭、F8 加速键）
-- 开关链路：打开 → 右侧浮层显示 + 左侧边栏自动收起（互斥）
+覆盖（用户拍板：左栏大纲页保留 / 三模式全显 / 折叠按标签独立 / 可拖拽 + 全折全展）：
+- 标题栏「大纲」开关（排在 Aa 左侧、默认展开、F8 加速键）
+- 开关链路：与左侧边栏并存（不再互斥）、显隐持久化
 - 大纲数据：md 页标题行数与层级占位；非 md 页占位提示
-- 点击标题跳转正文且浮层不收起
-- 关闭链路：再点开关收回；开侧栏也自动收大纲（互斥另一向）
+- 点击标题精确跳转正文且大纲栏不收起
+- 关闭链路：再点开关收回
 """
 
 from __future__ import annotations
@@ -64,11 +64,17 @@ class OutlineFloatTest:
         # 结构断言
         toggle = getattr(w, "outline_toggle", None)
         self.out["outline_toggle"] = isinstance(toggle, Gtk.ToggleButton)
-        self.out["toggle_default_off"] = not toggle.get_active()
+        self.out["toggle_default_on"] = toggle.get_active()
         self.out["panel_exists"] = isinstance(
             getattr(w, "outline_panel", None), Gtk.Box
         )
-        self.out["reveal_default_off"] = not w.outline_visible()
+        self.out["inline_default_on"] = w.outline_visible()
+        self.out["inline_in_editor_page"] = (
+            w.outline_frame is not None
+            and w.outline_frame.get_parent() is self.page.outline_paned
+            and self.page.outline_paned.get_start_child() is self.page.paned
+            and self.page.outline_paned.get_end_child() is self.page.outline_frame
+        )
         self.out["accel_f8"] = bool(self.app.get_accels_for_action("win.toggle-outline"))
         self.at(0.6, self.s1_position)
 
@@ -82,23 +88,24 @@ class OutlineFloatTest:
         self.out["toggle_left_of_aa"] = (
             ro.origin.x < rm.origin.x < rt.origin.x
         )
-        # 链路 A：先开侧边栏（为互斥测试铺垫）
+        # 链路 A：先开侧边栏（验证与页内大纲并存）
         w.sidebar_button.set_active(True)
         self.at(0.5, self.s2_open_outline)
 
     def s2_open_outline(self) -> None:
         w = self.w()
         self.out["sidebar_open_first"] = w.sidebar_visible()
-        # 打开大纲 → 互斥：侧边栏自动收起
+        # 先关再开，确保走一次 toggled 信号并写入持久化
+        w.outline_toggle.set_active(False)
         w.outline_toggle.set_active(True)
         self.at(0.6, self.s3_check_open)
 
     def s3_check_open(self) -> None:
         w = self.w()
         self.out["outline_visible_on_open"] = w.outline_visible()
-        self.out["sidebar_closed_by_mutex"] = not w.sidebar_visible()
-        self.out["sidebar_btn_deactivated"] = not w.sidebar_button.get_active()
-        self.out["persist_on"] = w.store.get_meta("outline_visible") == "1"
+        self.out["sidebar_kept_with_outline"] = w.sidebar_visible()
+        self.out["sidebar_btn_still_active"] = w.sidebar_button.get_active()
+        self.out["persist_on"] = w.store.get_meta("inline_outline_visible") == "1"
         # 大纲数据：3 个标题
         rows = []
         i = 0
@@ -117,15 +124,16 @@ class OutlineFloatTest:
             self.page.buffer.get_iter_at_mark(self.page.buffer.get_insert()).get_line() + 1
         )
         self.out["outline_kept_after_jump"] = w.outline_visible()
-        # 链路 B：开侧边栏 → 大纲自动收起（互斥另一向）
+        self.out["jump_exact_h2"] = self.out["cursor_line_after"] == 5
+        # 链路 B：侧栏开关不再影响页内大纲
         w.sidebar_button.set_active(True)
         self.at(0.5, self.s4_mutex_reverse)
 
     def s4_mutex_reverse(self) -> None:
         w = self.w()
-        self.out["outline_closed_when_sidebar_opens"] = not w.outline_visible()
-        self.out["outline_btn_deactivated"] = not w.outline_toggle.get_active()
-        # 收侧边栏，再验证大纲重新打开 + 非 md 占位
+        self.out["outline_kept_when_sidebar_opens"] = w.outline_visible()
+        self.out["outline_btn_still_active"] = w.outline_toggle.get_active()
+        # 收侧边栏，再验证非 md 占位
         w.sidebar_button.set_active(False)
         w.outline_toggle.set_active(True)
         self.at(0.5, self.s5_non_md)
@@ -143,11 +151,14 @@ class OutlineFloatTest:
         w = self.w()
         self.out["non_md_placeholder"] = w.outline_panel.count.get_text()
         self.out["non_md_hint"] = w.outline_panel.hint.get_text()
-        # 关闭链路
+        # 关闭链路（180ms 位移动画结束后才隐藏大纲栏）
         w.outline_toggle.set_active(False)
-        self.out["closed_on_untoggle"] = not w.outline_visible()
-        self.out["persist_off"] = w.store.get_meta("outline_visible") == "0"
-        self.at(0.2, self.finish)
+        self.out["persist_off"] = w.store.get_meta("inline_outline_visible") == "0"
+        self.at(0.45, self.s7_closed)
+
+    def s7_closed(self) -> None:
+        self.out["closed_on_untoggle"] = not self.w().outline_visible()
+        self.finish()
 
 
 if __name__ == "__main__":

@@ -11,7 +11,10 @@ sys.path.insert(0, str(PROJECT / "src"))
 sys.path.insert(0, str(PROJECT / "vendor"))
 
 from scratchpad import markdown_render as mr  # noqa: E402
-from scratchpad.outline import Heading, parse_headings, plain_text  # noqa: E402
+from scratchpad.outline import (  # noqa: E402
+    Heading, build_outline_nodes, collapse_all_keys, parse_headings,
+    parse_html_headings, plain_text, visible_outline_nodes,
+)
 
 
 class OutlineTestCase(unittest.TestCase):
@@ -85,6 +88,95 @@ class OutlineTestCase(unittest.TestCase):
         self.assertIn('data-h="0"', body)
         self.assertIn('data-h="1"', body)
         self.assertLess(body.index('data-h="0"'), body.index('data-h="1"'))
+
+
+class HtmlOutlineTestCase(unittest.TestCase):
+    def test_html_headings_levels_lines_and_order(self) -> None:
+        html = (
+            "<html><body>\n"
+            "<h1>一</h1>\n"
+            "<p>正文</p>\n"
+            "<h2>二 <em>强调</em></h2>\n"
+            "<h3>三</h3>\n"
+            "</body></html>\n"
+        )
+        heads = parse_html_headings(html)
+        self.assertEqual([h.level for h in heads], [1, 2, 3])
+        self.assertEqual([h.line for h in heads], [2, 4, 5])
+        self.assertEqual([h.index for h in heads], [0, 1, 2])
+        self.assertEqual([h.text for h in heads], ["一", "二 强调", "三"])
+
+    def test_html_skips_script_style_comment(self) -> None:
+        html = (
+            "<script><h1>假标题</h1></script>\n"
+            "<style>/* <h2>假标题</h2> */</style>\n"
+            "<!-- <h3>假标题</h3> -->\n"
+            "<h1>真标题</h1>\n"
+        )
+        heads = parse_html_headings(html)
+        self.assertEqual([h.text for h in heads], ["真标题"])
+        self.assertEqual(heads[0].line, 4)
+
+    def test_html_empty_heading_placeholder_and_empty_text(self) -> None:
+        self.assertEqual(parse_html_headings("<h1></h1>")[0].text, "（无标题）")
+        self.assertEqual(parse_html_headings(""), [])
+        self.assertEqual(parse_html_headings("<p>没有标题</p>"), [])
+
+
+class OutlineFoldTestCase(unittest.TestCase):
+    """大纲树折叠纯逻辑（与两处视图共用）。"""
+
+    def setUp(self) -> None:
+        self.headings = parse_headings(
+            "# 一\n\n## 二\n\n### 三\n\n## 二\n\n#### 四\n\n# 五\n\n## 六\n"
+        )
+        self.nodes = build_outline_nodes(self.headings)
+
+    def test_tree_depth_and_children(self) -> None:
+        self.assertEqual([n.depth for n in self.nodes], [0, 1, 2, 1, 2, 0, 1])
+        self.assertEqual(
+            [n.has_children for n in self.nodes],
+            [True, True, False, True, False, True, False],
+        )
+
+    def test_keys_stable_with_duplicate_titles(self) -> None:
+        # 两个「## 二」同级同名，但 sibling 序号不同，key 不冲突
+        self.assertEqual(len({n.key for n in self.nodes}), len(self.nodes))
+        self.assertEqual(self.nodes[1].key[:-1], self.nodes[0].key)
+        self.assertEqual(self.nodes[2].key[:-1], self.nodes[1].key)
+        self.assertEqual(self.nodes[4].key[:-1], self.nodes[3].key)
+        self.assertEqual(self.nodes[6].key[:-1], self.nodes[5].key)
+
+    def test_collapse_node_hides_only_descendants(self) -> None:
+        collapsed = {self.nodes[1].key}
+        visible = visible_outline_nodes(self.nodes, collapsed)
+        self.assertEqual([n.heading.text for n in visible], ["一", "二", "二", "四", "五", "六"])
+
+    def test_collapse_all_keeps_only_top_level(self) -> None:
+        collapsed = collapse_all_keys(self.nodes)
+        self.assertEqual(
+            [n.heading.text for n in visible_outline_nodes(self.nodes, collapsed)],
+            ["一", "五"],
+        )
+        # 展开某个顶层后，其直接子标题可见但孙标题仍折叠
+        collapsed.discard(self.nodes[0].key)
+        self.assertEqual(
+            [n.heading.text for n in visible_outline_nodes(self.nodes, collapsed)],
+            ["一", "二", "二", "五"],
+        )
+
+    def test_expand_all_shows_everything(self) -> None:
+        self.assertEqual(
+            [n.heading.text for n in visible_outline_nodes(self.nodes, set())],
+            [h.text for h in self.headings],
+        )
+
+    def test_empty_and_flat(self) -> None:
+        self.assertEqual(build_outline_nodes([]), [])
+        self.assertEqual(collapse_all_keys(build_outline_nodes([])), set())
+        flat = build_outline_nodes(parse_headings("# A\n\n# B\n"))
+        self.assertEqual(collapse_all_keys(flat), set())
+        self.assertEqual(len(visible_outline_nodes(flat, set())), 2)
 
 
 if __name__ == "__main__":

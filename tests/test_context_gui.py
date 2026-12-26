@@ -6,7 +6,7 @@ XDG_DATA_HOME；操作一律走真实动作路径（activate_action）。opencc 
 formatter 均为真实子进程/真实实现，不断言内部状态位。
 
 场景：
-1. 编辑视图已挂 extra-menu（列编辑子菜单 + 4 个顶层项 = 5 条）；
+1. 编辑视图已挂 extra-menu（行操作子菜单 + 5 个顶层项 = 6 条）；
 2. 简繁转换：有选区只转换选中片段（其余正文零扰动，结果重新选中，一步可撤销）；
 3. 简繁转换：无选区回退整篇；
 4. 排版：选区优先按内容嗅探语言，只排版选中代码块；
@@ -119,8 +119,9 @@ class ContextTest:
 
         extra = self.page.view.get_extra_menu()
         self.out["extra_menu_set"] = extra is not None
-        # 6 项：复制为其它编码、列编辑、格式化排版、简→繁、繁→简、折叠当前区块
-        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 6
+        # 5 项：复制为其它编码、行操作、格式化排版、简→繁、繁→简
+        # （1.18.27 移除「折叠当前区块」，折叠仅走 gutter 箭头）
+        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 5
         self.s1_convert_selection()
         return False
 

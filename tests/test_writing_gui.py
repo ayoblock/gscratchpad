@@ -5,7 +5,7 @@
 XDG_DATA_HOME；宽度断言允许 ±3 px（滚动条/取整）。
 
 场景：
-1. 头部写作模式按钮位于三态模式按钮组内、新建标签按钮之前；
+1. 头部写作宽度与打字机模式合并后的单一按钮位于三态模式按钮组内、新建标签按钮之前；
 2. 关闭态：编辑区宽度 == 编辑区视口宽（不收缩）；
 3. 85% / 75% / 50%：实际宽度 == round(视口宽 × 比例)，且左右偏移相等（居中）；
 4. 窗口缩放后按新视口重算；
@@ -109,11 +109,15 @@ class WritingTest:
         self.page.buffer.set_text(LONG)
         w.tabview.set_selected_page(self.page.tab)
 
-        btn = getattr(w, "writing_button", None)
-        self.out["writing_button_exists"] = btn is not None
+        btn = getattr(w, "typewriter_button", None)
+        self.out["merged_button_exists"] = btn is not None
+        self.out["writing_button_removed"] = not hasattr(w, "writing_button")
         # 位置：在 mode_box 内（与三态按钮同组），且整个 mode_box 在新建标签按钮之前
-        self.out["writing_button_in_mode_box"] = (
+        self.out["merged_button_in_mode_box"] = (
             btn is not None and btn.get_parent() is w.mode_box
+        )
+        self.out["merged_button_icon"] = (
+            btn.get_icon_name() == "input-keyboard-symbolic" if btn is not None else False
         )
         self.out["new_tab_after_mode_box"] = w.new_tab_button.get_prev_sibling() is w.mode_box
         GLib.timeout_add(700, self.s1_off)

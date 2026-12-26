@@ -80,8 +80,27 @@ class SidebarTest:
     def s0_basic(self) -> None:
         w = self.app.window
         sb = w.sidebar
-        self.out["layout"] = type(w.overlay).__name__
-        self.out["floating_frame"] = w.sidebar_frame.has_css_class("sidebar-float")
+        self.out["layout"] = type(w.dock).__name__
+        # 侧栏为 Gtk.Paned 原生停靠；大纲为页内栏（方案 B，不再悬浮覆盖）
+        self.out["dock_is_paned"] = isinstance(w.dock, Gtk.Paned)
+        self.out["docked_frame"] = w.sidebar_frame.has_css_class("sidebar-dock")
+        self.out["not_floating"] = not w.sidebar_frame.has_css_class("sidebar-float")
+        self.out["outline_inline"] = w.outline_frame.has_css_class("outline-inline")
+        self.out["outline_not_floating"] = not w.outline_frame.has_css_class("sidebar-float")
+        # dock 是窗口根（toast_overlay 的直接子件）；
+        # header / 状态栏位于 dock 内（祖先链经 Paned）；大纲栏在 EditorPage 内，
+        # 与侧栏分处不同 Paned 分支，不再覆盖侧栏。
+        self.out["dock_is_window_root"] = (
+            w.dock.get_parent() is w.toast_overlay
+        )
+        self.out["header_inside_dock"] = w._header.get_ancestor(Gtk.Paned) is w.dock
+        self.out["status_inside_dock"] = (
+            w.stats_label.get_ancestor(Gtk.Paned) is w.dock
+        )
+        self.out["outline_not_over_sidebar"] = (
+            w.sidebar_frame.get_ancestor(Gtk.Paned) is w.dock
+            and w.outline_frame.get_ancestor(Gtk.Paned) is not w.dock
+        )
         # 启动默认收起侧边栏（不记忆上次展开状态）
         self.out["initial_hidden"] = not w.sidebar_visible()
         self.out["initial_view"] = sb.shown_view()
@@ -158,9 +177,78 @@ class SidebarTest:
         w.sidebar_button.set_active(False)
         self.out["hidden"] = not w.sidebar_visible()
         self.out["meta_hidden"] = w.store.get_meta("sidebar_visible")
+        # 收起态宽度需等一帧布局稳定后再采（外原生式：顶栏/状态栏/正文占满窗口）
+        GLib.timeout_add(60, self.s1a_hidden_width)
+
+    def s1a_hidden_width(self) -> None:
+        w = self.app.window
+        self.out["text_when_hidden"] = w.tabview.get_width()
+        self.out["header_when_hidden"] = w._header.get_width()
+        self.out["status_when_hidden"] = w.stats_label.get_parent().get_width()
+        self.out["win_width"] = w.get_width()
+        # 展开：挂 tick 采样 position，验证动画逐帧推进（1.18.10）
+        self._anim_samples = []
+        self._anim_tick = w.dock.add_tick_callback(self._sample_dock)
         w.activate_action("win.toggle-sidebar", None)
-        self.out["reshown"] = w.sidebar_visible()
+        self.out["reshown"] = w.sidebar_visible()  # 逻辑态立即响应，不等动画
         self.out["meta_shown"] = w.store.get_meta("sidebar_visible")
+        GLib.timeout_add(300, self.s1b_width)
+
+    def _sample_dock(self, widget, _clock) -> bool:
+        self._anim_samples.append(widget.get_position())
+        return True
+
+    def s1b_width(self) -> None:
+        w = self.app.window
+        w.dock.remove_tick_callback(self._anim_tick)
+        self.out["anim_expand_samples"] = len(set(self._anim_samples))
+        self.out["anim_expand_steps"] = self.out["anim_expand_samples"] > 2
+        self.out["text_when_shown"] = w.tabview.get_width()
+        self.out["dock_position"] = w.dock.get_position()
+        self.out["dock_squeezes_text"] = (
+            self.out["text_when_shown"] < self.out["text_when_hidden"]
+        )
+        self.out["anim_settled"] = w._dock_tick_id is None
+        # 1.18.12 外原生式证据：顶栏与状态栏随内容区一起被挤压（都变窄）
+        self.out["header_when_shown"] = w._header.get_width()
+        self.out["status_when_shown"] = w.stats_label.get_parent().get_width()
+        self.out["header_squeezed"] = (
+            self.out["header_when_shown"] < self.out["header_when_hidden"]
+        )
+        self.out["status_squeezed"] = (
+            self.out["status_when_shown"] < self.out["status_when_hidden"]
+        )
+        GLib.timeout_add(50, self.s1c_reopen)
+        return None
+
+    # 1.18.11 回归：打开→关闭→打开，第三次必须真实展开。
+    # 曾因关闭动画把记忆宽度写成 0，导致再次展开 start==end 提前返回、侧栏始终不可见。
+    def s1c_reopen(self) -> None:
+        w = self.app.window
+        self.out["reopen_target_before_close"] = w._dock_target
+        w.activate_action("win.toggle-sidebar", None)  # 关闭
+        GLib.timeout_add(300, self.s1c_closed)
+        return None
+
+    def s1c_closed(self) -> None:
+        w = self.app.window
+        self.out["closed_frame_visible"] = w.sidebar_frame.get_visible()
+        self.out["closed_target"] = w._dock_target
+        self.out["close_keeps_width_memory"] = w._dock_target > 0
+        w.activate_action("win.toggle-sidebar", None)  # 再打开
+        self.out["reopen_frame_immediate"] = w.sidebar_frame.get_visible()
+        self.out["reopen_shown_immediate"] = w.sidebar_visible()
+        GLib.timeout_add(300, self.s1c_done)
+        return None
+
+    def s1c_done(self) -> None:
+        w = self.app.window
+        self.out["reopen_frame_visible"] = w.sidebar_frame.get_visible()
+        self.out["reopen_position"] = w.dock.get_position()
+        self.out["reopen_text_w"] = w.tabview.get_width()
+        self.out["reopen_squeezes"] = (
+            self.out["reopen_text_w"] < self.out["text_when_hidden"]
+        )
         GLib.timeout_add(200, self.s2_folders)
         return None
 
@@ -368,7 +456,7 @@ class SidebarTest:
     # ------------------------------------------------------------------ 命令菜单
 
     def s9_menu(self) -> None:
-        from scratchpad.command_menu import Command, CommandRow
+        from scratchpad.command_menu import DEFAULT_COLLAPSED
 
         w = self.app.window
         sections = w._menu_sections()
@@ -376,6 +464,19 @@ class SidebarTest:
         self.out["menu_total"] = sum(len(s.items) for s in sections)
         self.out["menu_accel_ctrl_f"] = w._accel_for("win.find")
         self.out["menu_accel_f9"] = w._accel_for("win.toggle-sidebar")
+        view_labels = [
+            c.label for s in sections if s.title == "视图" for c in s.items
+        ]
+        self.out["view_no_sidebar_colon_items"] = not any(
+            lab.startswith("侧栏：") for lab in view_labels
+        )
+        self.out["view_keeps_toggle_sidebar"] = "显示 / 隐藏侧边栏" in view_labels
+        titles = [s.title for s in sections]
+        self.out["closed_section_renamed"] = (
+            (not w._closed_docs or titles.count("已关闭") == 1)
+            and "已关闭的文档" not in titles
+            and "已关闭" in DEFAULT_COLLAPSED
+        )
 
         menu = w.command_menu
         menu.popup_with_search()
@@ -396,6 +497,12 @@ class SidebarTest:
         # 这里断言 grab_focus 被接受（真实按键已用 XTEST 单独验证过）
         self.out["menu_search_focusable"] = menu.search.grab_focus()
         self.out["menu_all_rows"] = len(labels())
+        # 弹开瞬间的折叠集合与 meta 原值（信息性回归信号）
+        self.out["menu_collapsed_at_popup"] = sorted(menu._collapsed)
+        self.out["menu_collapsed_meta_raw"] = self.app.window.store.get_meta(
+            "menu_collapsed_groups"
+        )
+        self.out["menu_headers_at_popup"] = self._menu_headers()
 
         menu.search.set_text("pdf")
         self.out["menu_search_pdf"] = labels()
@@ -407,7 +514,90 @@ class SidebarTest:
         self.out["menu_search_empty"] = labels()
         menu.search.set_text("")
 
+        # 折叠分组（修订六十）：浏览态默认折叠「工具」，搜索态全平铺。
+        # 折叠交互走单独阶段（真实重建 + meta 异步落库需要 timeout 间隔）。
+        GLib.timeout_add(200, self.s9_collapse_1)
+
+    def _menu_labels(self) -> list[str]:
+        from scratchpad.command_menu import CommandRow
+
+        menu = self.app.window.command_menu
+        return [
+            r.command.label for r in _rows(menu.listbox) if isinstance(r, CommandRow)
+        ]
+
+    def _menu_headers(self) -> list[str]:
+        from scratchpad.command_menu import SectionHeaderRow
+
+        menu = self.app.window.command_menu
+        return [r.title for r in _rows(menu.listbox) if isinstance(r, SectionHeaderRow)]
+
+    def _menu_header_labels(self) -> list[str]:
+        from scratchpad.command_menu import SectionHeaderRow
+
+        menu = self.app.window.command_menu
+        return [
+            r.header_label for r in _rows(menu.listbox) if isinstance(r, SectionHeaderRow)
+        ]
+
+    def _tool_header(self):
+        from scratchpad.command_menu import SectionHeaderRow
+
+        menu = self.app.window.command_menu
+        return next(
+            (
+                r
+                for r in _rows(menu.listbox)
+                if isinstance(r, SectionHeaderRow) and r.title == "工具"
+            ),
+            None,
+        )
+
+    def s9_collapse_1(self) -> None:
+        # 1.18.36：5 个静态分组全部折叠；「设置…」「关于」「退出」为无组头独立尾行（3 条）
+        self.out["collapse_all_default"] = (
+            len(self._menu_labels()) == 3 and len(self._menu_headers()) == 5
+        )
+        # 「工具」折叠：命令隐藏、组头带计数
+        self.out["collapse_headers_present"] = len(self._menu_headers()) >= 5
+        self.out["collapse_tool_default_hidden"] = (
+            "对比文档…" not in self._menu_labels()
+            and "格式化排版" not in self._menu_labels()
+            and any(t.startswith("工具（") for t in self._menu_header_labels())
+        )
+        header = self._tool_header()
+        self.out["collapse_tool_header_found"] = header is not None
+        self.app.window.command_menu.listbox.emit(
+            "row-activated", header
+        )  # 等价真实点击组头
+        GLib.timeout_add(250, self.s9_collapse_2)
+
+    def s9_collapse_2(self) -> None:
+        # 展开态：命令可见、组头无计数
+        self.out["collapse_tool_expanded"] = "格式化排版" in self._menu_labels()
+        self.out["collapse_tool_header_plain"] = "工具" in self._menu_headers()
+        # meta 写入走 store 工作线程，等落库再读
+        GLib.timeout_add(400, self.s9_collapse_3)
+
+    def s9_collapse_3(self) -> None:
+        w = self.app.window
+        self.out["collapse_persisted_expanded"] = "工具" not in w._load_menu_collapsed()
+        header = self._tool_header()
+        w.command_menu.listbox.emit("row-activated", header)  # 再折叠回去
+        GLib.timeout_add(250, self.s9_collapse_4)
+
+    def s9_collapse_4(self) -> None:
+        from scratchpad.command_menu import Command
+
+        menu = self.app.window.command_menu
+        self.out["collapse_tool_refolded"] = "格式化排版" not in self._menu_labels()
+        # 搜索平铺：折叠状态下搜索「工具」组的命令仍然可见
+        menu.search.set_text("格式化排版")
+        self.out["collapse_search_flattens"] = "格式化排版" in self._menu_labels()
+        menu.search.set_text("")
+
         # 命令派发：走真实 action 链路（新建标签）
+        w = self.app.window
         before = w.tabview.get_n_pages()
         menu.emit("command", Command("新建标签", "win.new-tab"))
         self.out["menu_command_worked"] = w.tabview.get_n_pages() == before + 1

@@ -59,7 +59,7 @@ def main() -> int:
     st = Store(root=tmp)
     st.open()
 
-    # 3) 迁移后数据逐字完整、schema_version=3、新 CHECK 与 folder 列生效
+    # 3) 迁移后数据逐字完整、schema_version=4、新 CHECK 与 folder 列生效
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("SELECT * FROM documents ORDER BY sort_index").fetchall()
@@ -68,9 +68,10 @@ def main() -> int:
     assert rows[0]["revision"] == 3 and rows[0]["content"] == "# 你好\n\n内容"
     assert rows[1]["id"] == "doc2" and rows[1]["content"] == "hello"
     ver = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert ver["value"] == "3", ver["value"]
+    assert ver["value"] == "4", ver["value"]
     cols = conn.execute("SELECT sql FROM sqlite_master WHERE name='documents'").fetchone()
     assert "'html'" in cols["sql"], cols["sql"]
+    assert "'kml'" in cols["sql"] and "'py'" in cols["sql"], cols["sql"]
     assert "folder" in cols["sql"], cols["sql"]
     folders_table = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='folders'"
@@ -94,6 +95,16 @@ def main() -> int:
     st.delete_folder("项目")
     assert st.get(doc.id).folder == ""
     assert st.folders() == []
+
+    # 6) v4：代码/标记格式可正常创建与保存，且镜像文件按格式落盘
+    for fmt, content in (("xml", "<a/>"), ("kml", "<kml/>"), ("json", "{}"),
+                         ("py", "print(1)"), ("sh", "echo hi")):
+        d = st.create_document(fmt, title=f"t-{fmt}")
+        d = replace(d, content=content, revision=d.revision + 1)
+        st.submit_save(d, wait=True)
+        got = st.get(d.id)
+        assert got is not None and got.format == fmt and got.content == content, got
+        assert (tmp / "notes" / f"{d.id}.{fmt}").exists(), f"镜像 {fmt} 未落盘"
     st.close()
     print("MIGRATION TEST OK")
     return 0
