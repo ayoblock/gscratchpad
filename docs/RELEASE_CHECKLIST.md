@@ -31,7 +31,12 @@ grep -rniE "password|passwd|token|secret|api[_-]?key" --include="*.md" --include
 - README 保持「概览 + 安装 + 构建 + 文档索引」，长篇手册在 `docs/DESKTOP_GUIDE.md`。
 - 文档中的设备/环境表述用通用写法（「真机 A」「模拟器 Pixel_API36」），不写序列号。
 
-## 5. 发布动作
+## 5. 提交与发布信息口径
+
+- commit message 与 Release 标题/正文**只写版本号与功能内容**，不出现「积压 x.x–x.x」「一次性发布」「补推」等过程性表述——对外呈现只有当前版本的完整功能清单。
+- Release 正文按「主要功能 → 质量 → 安装命令」三段组织，安装命令每个产物一条代码块。
+
+## 6. 发布动作
 
 1. `git init && git add -A` 后检查 `git status` 无构建产物/密钥/`__pycache__`。
 2. 打 tag（如 `v1.16.0-desktop` / `v0.7.23-android` 或统一 tag）。
