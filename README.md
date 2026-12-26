@@ -62,16 +62,22 @@
 
 ### 桌面版（DEB）
 
-```bash
-# 方式一：一键脚本（自动补齐 APT 依赖并安装）
-sudo ./scripts/install.sh
+**一键安装**（自动解析最新 Release、补齐 APT 依赖并安装）：
 
-# 方式二：手动
+```bash
+curl -fL https://raw.githubusercontent.com/ayoblock/gscratchpad/main/install.sh | bash
+```
+
+指定版本可用环境变量传直链：`GSCRATCHPAD_DEB_URL=<DEB 直链>` + 上述命令。
+
+**手动安装**：
+
+```bash
 sudo apt update
 sudo apt install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 \
     gir1.2-gtksource-5 gir1.2-webkit-6.0 gir1.2-javascriptcoregtk-6.0 \
     python3-pygments fonts-noto-cjk
-sudo apt install ./dist/gscratchpad_<版本>-1_all.deb
+sudo apt install ./gscratchpad_<版本>-1_all.deb   # 从 Releases 下载
 ```
 
 从源码构建 DEB：`./packaging/build_deb.sh`（输出到 `dist/`）。卸载：`sudo ./scripts/uninstall.sh`。
