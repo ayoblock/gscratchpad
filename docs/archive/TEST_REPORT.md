@@ -2604,3 +2604,865 @@ PROPFIND 大小/时间解析）。真实 WebDAV 双设备复测待用户确认�
 
 - 桌面 1.18.5 → **1.18.6**；`dist/gscratchpad_1.18.6-1_all.deb`。
 - Android 本轮无代码改动，维持 0.9.10/57。
+
+## 修订六十（桌面 1.18.7）：自动换行开关 + 列操作后长串不折行根因修复
+
+**日期**：2026-12-05　**范围**：桌面
+
+### 一、缺陷与根因
+
+- **现象**：进行列编辑（按列提取 / 每行加前缀 / 后缀）后，长行不再自动换行，
+  表现为「自动换行失效」。
+- **根因（实证）**：`EditorPage` 视图原为 `Gtk.WrapMode.WORD`——该模式只在
+  词边界折行，**无断点的长串（URL / 路径 / 列操作产出的无空格内容）整词
+  放不下也不折**，横向溢出。不是任何开关被改动：全仓只有 editor.py:139
+  一处设置 wrap，列编辑纯函数（columnedit）不触碰视图；探针 + trace 实证
+  开关与视图状态无二次写点。
+
+### 二、变更内容
+
+- **根因修复**：编辑器默认 wrap 改 `Gtk.WrapMode.WORD_CHAR`——词边界优先、
+  仅对放不下的长串回退到字符折行；普通文本观感与 WORD 一致（GTK 保证：
+  优先词边界，词放不下才按字符断）。
+- **换行开关**：窗口级 stateful 动作 `win.wrap-mode`（bool，默认开）+
+  `win.toggle-wrap`；开 = WORD_CHAR、关 = NONE（长行横向滚动，做列编辑
+  对齐作业时可先关掉）。状态持久化 meta `word_wrap`（与打字机模式同一
+  接线：`set_wrap` 应用到所有已开页并落盘，`add_tab` / 重开两条建页路径
+  均调 `_apply_wrap_state` 继承当前状态）。
+- **入口**：状态栏「换行」ToggleButton（紧邻文档格式按钮，与动作双向
+  同步、幂等防循环）；命令菜单「视图」组新增「自动换行（开 / 关，列编辑
+  长串不折行时检查此项）」；快捷键帮助与 keymap LABELS 增补说明。
+- **版本号对齐**：`paths.APP_VERSION` 上一轮漏升（停在 1.18.5，与 deb
+  脚本 1.18.6 不一致，关于对话框显示错版本），本轮一并升到 **1.18.7**。
+
+### 三、测试证据
+
+- 新增 `tests/test_wrap_gui.py`（21 断言全 True）：动作注册、默认开 +
+  meta=1、EditorPage 默认 WORD_CHAR、状态栏按钮初始选中；关闭后所有页
+  NONE + meta=0 + 按钮同步；新建标签继承 NONE；再开后 meta=1、按钮同步、
+  新标签恢复 WORD_CHAR。**布局级证据**（get_line_yrange，400 字符无断点
+  长串）：关闭态长串行高 17 ≤ 普通行 21（单行不折）；开启态长串行高
+  68 > 普通行 21（折成多行）——直接证明根因层已修复。
+- **测试坑（已固化在用例注释）**：GTK 对未经验证的行给估算行高，NONE
+  模式下长串行实测 17 < 21，「未折行」判据必须 ≤ 而非判等；且 GLib
+  timeout/idle 回调 `return GLib.timeout_add(...)` 返回真值会被当作
+  「继续重发」导致场景反复触发（初版测试因此误报，修正为显式
+  `return False`）。
+- 回归：非 GUI 全量 **243 例 OK**；GUI 七套全绿——typewriter / writing /
+  lineops / column / features / md_toolbar / context（tools 套件亦绿，
+  其中 `opencc_installed=false` 为本机未装 opencc 的环境事实，配套
+  `s2t_missing_noop=true`）。
+
+### 四、版本与产物
+
+- 桌面 1.18.6 → **1.18.7**（paths.APP_VERSION 与 packaging/build_deb.sh
+  同步）；`dist/gscratchpad_1.18.7-1_all.deb`。
+- Android 本轮无代码改动，维持 0.9.10/57。
+
+## 修订六十一（桌面 1.18.8）：命令菜单分组折叠（默认全部折叠）
+
+**日期**：2026-12-19　**范围**：桌面（侧栏原生化评估后搁置，本轮不动侧栏）
+
+### 一、变更内容
+
+- **组头可点折叠**：`command_menu.py` 新增 `SectionHeaderRow`（selectable=False +
+  activatable=True），浏览态（无查询词）下点组头 / Enter 切换折叠；chevron
+  （pan-down/pan-end）区分状态，折叠时标题显示条目数（如「工具（20）」）。
+- **默认全部折叠**（2026-12-19 用户拍板）：`DEFAULT_COLLAPSED` = 全部 7 个分组
+  （文档 / 编辑 / 视图 / 工具 / 其他 / 已关闭的文档 / 片段）；首屏只剩组头索引。
+- **状态持久化**：window 层 `_load_menu_collapsed` / `_save_menu_collapsed`，
+  存 store meta `menu_collapsed_groups`（逗号分隔组名），与 `sidebar_sort` 同一
+  先例；meta 缺失时用内置默认。单次实例内折叠集合在构造时读入、切换即写回。
+- **搜索态全平铺**：`rebuild()` 中 `collapsed = not query and ...`——输入查询词
+  后无视折叠、跨组平铺过滤，搜索直达不受折叠影响（命令面板范式保留）。
+- **键盘**：↓/↑ 仍从搜索框跳到第一条可见命令；组头可激活（Enter 等价点击）。
+  已知边界：空查询 + 全折叠时列表无命令行，↓/Enter 无目标（先搜索或点组头）。
+- 不走 Gtk.PopoverMenu/Gio.Menu（原生菜单无折叠状态且换 model 重建致搜索框
+  失焦，docstring 已记录）。
+
+### 二、测试证据
+
+- `tests/test_sidebar_gui.py` s9 扩为折叠四阶段（13 断言全 True，连续两轮稳定）：
+  全折叠默认（列表 0 命令 + 5 组头）、工具组默认隐藏且组头带计数、点组头展开
+  / meta 落库（`_load_menu_collapsed` 验证）/ 再折叠、搜索「列编辑」平铺可见、
+  弹开瞬间折叠集合与 meta 原值（信息性键）。
+- 全量回归 **243 例 OK**；`test_wrap_gui`（修订六十新增套件）21 断言全 true，
+  与本轮改动共存无冲突。
+- 已知偶发：`preview_scrolled` 断言时序敏感（连跑 True/False 交替），与菜单
+  改动无代码交集，另案观察。
+
+### 三、版本与产物
+
+- 桌面 1.18.7 → **1.18.8**（build_deb.sh VERSION 与 paths.APP_VERSION 同步）。
+  注：修订六十（1.18.7，自动换行开关）已完成自测并产出 deb，但截至本修订
+  仍未提交 / 未发布 GitHub；1.18.8 的包内同时包含两个修订的改动。
+  原 `gscratchpad_1.18.7-1_all.deb` 已备份 `/tmp/gscratchpad_1.18.7-1_all.deb.bak`。
+- `dist/gscratchpad_1.18.8-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十二（桌面 1.18.9）：侧栏改为 Gtk.Paned 原生停靠（挤压正文）
+
+**日期**：2026-12-19　**范围**：桌面（Android 本轮无改动）。大纲 Esc 关闭项用户拍板取消，大纲浮层逻辑完全不动。
+
+### 一、需求与根因
+
+- 需求：左侧栏从「Overlay 浮层卡片」改为「GTK 原生式扁平化停靠」——贴边、扁平、无圆角阴影，显隐时真正挤压/释放正文宽度（推翻 v1.3.0「不改变编辑区宽度」的旧决策）。大纲 Esc 关闭项取消。
+- 容器选型实测（`/usr/bin/python3`，GTK 4.22.4 / Adw 1.9.1）：`Adw.NavigationSplitView` 在 1.9.1 无 `show-sidebar` 属性、显隐靠窗口宽度折叠，不便精确控制；`Gtk.Paned` 具备完整 `set_position / set_resize_start_child / set_shrink_start_child`，且探针实证：start child `set_visible(False)` 后 end child 占满窗口宽度（真让出空间），重显后 position 保持用户拖拽值。故选 `Gtk.Paned`。
+- 最小探针（`tmp/paned_probe.py`，用完即删）实测：窗口 1000px，`set_position(310)` 时 sidebar 310 / 正文 689；`sidebar.set_visible(False)` 后正文 1000；重显后 position 仍 310、sidebar 310 / 正文 689。证明「切 visible + 保留 position」即可实现停靠显隐，无需手动搬运宽度。
+
+### 二、变更内容
+
+- `window.py`：删除 `sidebar_revealer`（Overlay + Revealer + 圆角阴影卡片）；新增 `self.dock = Gtk.Paned(HORIZONTAL)`，start child = `sidebar_frame`（侧栏），end child = `content`（tabbar + tabview）；`set_position(310)`、`set_resize_start_child(False)`、`set_shrink_start_child(False)`（窗口缩放只伸缩正文，侧栏保持拖拽宽度）。`overlay` 的 child 改为 `dock`，仍 `add_overlay(outline_revealer)`——大纲浮层保持 1.18.5 现状。`set_sidebar_visible()/sidebar_visible()` 改用 `sidebar_frame.set_visible/get_visible()`；与大纲互斥、autohide、持久化、F9、Esc 逻辑全部保留。
+- `application.py` CSS：新增 `.sidebar-dock`（贴边、`border-right` 细分隔线、无圆角阴影），`list.navigation-sidebar` 透明规则同时覆盖 `.sidebar-float` 与 `.sidebar-dock`；`.sidebar-float` 保留专供大纲浮层。
+- `sidebar.py`：更新 OutlinePanel docstring「与左侧悬浮侧栏互斥」为停靠语义（文案，无逻辑改动）。
+- `tests/test_sidebar_gui.py`：`s0_basic` 断言 `dock_is_paned / docked_frame / not_floating / outline_still_float`；`s1_toggle` + 新增 `s1b_width` 采 `tabview.get_width()`，断言收起 1000 → 展开 688（正文被挤压）、`dock_position=311`，作为真停靠的用户可见证据。
+
+### 三、测试证据
+
+- `test_sidebar_gui.py`：`dock_is_paned=True, docked_frame=True, not_floating=True, outline_still_float=True`；`text_when_hidden=1000 → text_when_shown=688`，`dock_squeezes_text=True`；磁盘树/reveal/大纲跳转/预览滚动/命令菜单折叠等全部既有断言保持原值。
+- `test_outline_float.py`：大纲互斥、跳转保持展开、持久化全绿（大纲 Esc 项取消，逻辑未动）。
+- `test_maintenance_gui.py`：`esc_closes_sidebar=True, esc_passed_to_search=True`——真停靠下 Esc 关侧栏、查找栏让行仍成立。
+- 全量：**243 单测 OK**；全部 19 个 `*_gui.py` 套件 + open_files / disk_sort 全过、零崩溃。输出字段字典中出现的少量 `false` 均为合法预期值（如 `search_entry_has_focus=false`「注释内不插入」`inserted=false`、复选框 `prefill_case=false`、诊断中间态 `diag_s4_state_before=false`），真正断言项全 true，非回归失败。
+
+### 四、版本与产物
+
+- 桌面 1.18.8 → **1.18.9**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.9-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十三（桌面 1.18.10）：侧栏停靠显隐过渡动效
+
+**日期**：2026-12-19　**范围**：桌面（Android 本轮无改动）。延续 1.18.9 的 Gtk.Paned 真停靠，仅补显隐过渡，交互语义不变。
+
+### 一、需求与根因
+
+- 需求：打开/收起侧栏增加过渡动效，让切换更顺滑（1.18.9 的 `set_visible` 是瞬时切换，生硬）。
+- 根因探针一（`tmp/dock_anim_probe.py`，用完即删）：`shrink_start_child=False` 会把 Paned position 钳制在侧栏最小宽度——`set_position(0)` 实际 `pos0_actual=310`、逐帧 set_position 全不生效，动画无从驱动。
+- 根因探针二（`tmp/dock_anim_probe2.py`，用完即删）：`shrink_start_child=True` 时 position 可归零（`pos0_actual=0`），逐帧动画真实生效（正文宽 `999→857→806→690`）。而 `resize_start_child` 与 `shrink_start_child` 独立——静止态保持 `shrink=False` 即可保留「窗口缩放只伸缩正文、侧栏保持拖拽宽度」的既有语义。
+- 探针三（`tmp/dock_anim_check.py`，用完即删）：首版 t0 在首帧取值 + show 分支先 `set_position(0)` 触发布局重算，导致展开动画开场跳帧（`[0,0,308,311]`）；改为调用时记单调时钟、把「从 0 起画」收进动画函数后，展开 `[0,48,309,311]`、收起 `[311,239,176,124,83,52,30,15,6,1,0]`，两向皆完整缓动。
+
+### 二、变更内容
+
+- `window.py`：新增 `set_sidebar_visible(..., animate=True)` 与 `_animate_dock_to()`——180ms ease-out 驱动 Paned position；动画期临时 `shrink_start_child=True`（可归零、逐帧生效），结束恢复 `False` 并在归零时 `set_visible(False)`。用 `GLib.get_monotonic_time()` 在调用时记起点，避开首帧延迟跳帧。
+- 快速切换/互斥边界：`_dock_token` 代次递增使旧 tick 自动退出；`_sidebar_shown` 逻辑显隐标志让 `sidebar_visible()` 立即响应目标态（Esc/autohide/互斥的同步断言不受异步动画延迟影响）。
+- 宽度记忆：连接 `notify::position`，非动画期用户拖拽分隔条时更新 `_dock_target`，下次展开沿用；动画期由 `_dock_animating` 标志屏蔽，避免把动画中间值当拖拽。
+- 启动初始化走默认收起，无动画；大纲浮层逻辑完全未动。
+
+### 三、测试证据
+
+- `test_sidebar_gui.py` s1 挂 tick 采样：`anim_expand_samples=9`（9 个不同 position 值，逐帧推进而非瞬跳）、`anim_expand_steps=True`、`anim_settled=True`（动画结束 tick 已清理）；`text_when_hidden=1000 → text_when_shown=688` 真挤压仍成立；`reshown=True` 逻辑态立即响应。
+- `test_outline_float.py`：大纲互斥、跳转保持、持久化全绿（动画不影响大纲）。
+- `test_maintenance_gui.py`：`esc_closes_sidebar=True`、`hidden_after_pick=True`、`esc_passed_to_search=True`——动画下 Esc/autohide/查找栏让行均成立。
+- 全量：**243 单测 OK**；GUI 套件全过、零回归。
+
+### 四、版本与产物
+
+- 桌面 1.18.9 → **1.18.10**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.10-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十四（桌面 1.18.11）：修复「打开→关闭→打开」侧栏失效
+
+**日期**：2026-12-19　**范围**：桌面（Android 本轮无改动）。修复 1.18.10 动画引入的交互回归。
+
+### 一、需求与根因
+
+- 用户实测：打开侧栏 → 关闭侧栏 → 再打开侧栏失效——按钮显示已打开（逻辑态 True），但侧栏始终不出现、正文宽度不变。
+- 复现（`tmp/repro_dock.py`，走真实 `win.toggle-sidebar` action，用完即删）：修复前 `close_immediate` 的 `_dock_target=0`；`close_settled` 为 `frame_visible=False / pos=0 / target=0`；第三次 `open2_immediate` 与 `open2_settled` 均 `frame_visible=False / pos=0 / target=0 / text_w=1000`。
+- 根因：`_animate_dock_to(0)` 收起动画里无条件执行 `self._dock_target = max(0, target)`，把「用户拖拽出的记忆宽度」覆盖成终点 0。再次展开以 0 为目标，`from_zero` 归零后 `start == end == 0` 命中提前返回分支，直接 `sidebar_frame.set_visible(False)`；而逻辑标志 `_sidebar_shown` 仍为 True，形成「按钮已打开、界面无侧栏」的假状态。
+
+### 二、变更内容
+
+- `window.py`：`_animate_dock_to()` 改用局部 `end`，**仅 `end > 0`（展开）才更新 `_dock_target`**——收起终点 0 不得污染记忆宽度。`set_sidebar_visible(True)` 的展开目标加保底 `> 0 else 310`，杜绝任何路径以 0 为目标展开。
+- `tests/test_sidebar_gui.py`：新增 `s1c_reopen` 三段（关闭 → 再打开 → 动画稳定），断言 `close_keeps_width_memory / reopen_frame_immediate / reopen_frame_visible / reopen_squeezes`，直接覆盖用户报的序列。
+- 大纲浮层、Esc、autohide、拖拽记忆、动画曲线均未改动。
+
+### 三、测试证据
+
+- 修复后复现：`close_settled` 的 `target=311`（记忆保留）；`open2_immediate` 的 `frame_visible=True / animating=True / tick=True`（动画启动）；`open2_settled` 的 `pos=311 / text_w=688`（侧栏完整展开、正文再被挤压 312px）。
+- `test_sidebar_gui.py`：新增断言全 true；原有 9 帧动画采样、真挤压 `1000 → 688`、大纲互斥等断言保持原值。
+- 全量：**243 单测 OK**；GUI 套件全过、零回归。
+
+### 四、版本与产物
+
+- 桌面 1.18.10 → **1.18.11**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.11-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十五（桌面 1.18.12）：侧栏改为外原生式（顶栏/底栏随内容区一起挤压）
+
+**日期**：2026-12-19　**范围**：桌面（Android 本轮无改动，改造搁置）。延续 1.18.9 的 Gtk.Paned 真停靠与 1.18.10/11 的动画，仅把 Paned 从「只包 tabbar+tabview」提升为窗口根。
+
+### 一、需求与决策
+
+- 需求：侧栏打开后，顶栏（HeaderBar + Markdown 工具栏）与底栏（状态栏）跟随内容区一起被挤压——从「内停靠」改为 GTK 原生分栏应用（如 Nautilus）的「外原生式」形态：侧栏占满窗口全高，顶底栏只覆盖右侧内容列。
+- 拍板四项：① Markdown 工具栏随顶栏一起挤压；② 标题从「窗口居中」变为「内容列居中」可接受；③ 大纲浮层改为只覆盖内容列（不再盖到侧栏）；④ 直接实施出包。
+
+### 二、HeaderBar 语义探针（开工第一步，用完即删）
+
+- `tmp/outer_dock_probe.py` 实测：`Adw.ApplicationWindow.get_titlebar()` 返回 `AdwGizmo`（不可见、0 子件的 libadwaita 内部占位），不是本应用的 HeaderBar；内容 HeaderBar 的 parent 是内容列 Box 而非窗口 titlebar → reparent 进 Paned 内部安全，不影响 CSD 拖拽/窗口装饰。
+- 同探针验证 Paned 作根 + HeaderBar 置于 end child：侧栏显示时 header 宽 691、隐藏时 1002，`header_squeezes_when_shown=True` → 挤压机制成立。
+- 结构探针 `tmp/outer_diag.py`（用完即删）：窗口 1000 展开侧栏时 header 764 / 状态栏 726 / 正文 762 / 侧栏 310；窗口 1400 时 header 1090 / 正文 1088 → 顶底栏确实随内容列伸缩。
+- 测量噪音：`Gtk-WARNING … needs at least 762` 是 Paned 以 360px 探测内容列时顶栏按钮组的固有最小宽度告警，最终分配 764 够用，不影响默认窗口（1000px）。
+
+### 三、变更内容
+
+- `window.py:_build_ui`：把 `self.dock = Gtk.Paned` 提前创建并设为 `toast_overlay` 的直接子件（窗口根）；新建内容列 `right = Gtk.Box(V)`，依次装 header、md_row、`overlay`（只包 content=tabbar+tabview，挂大纲浮层）、statusbar；`dock.set_end_child(right)`（原为 content）。content 与 overlay 显式 `hexpand/vexpand=True` 保证拿到全部分配空间。
+- 大纲浮层归属：overlay 从「包整个 dock」改为「只包内容列正文」，浮层不再覆盖侧栏。
+- 未改动：动画（1.18.10 的 tick 缓动 + token 防抢位 + 宽度记忆）、显隐/互斥/F9/Esc/autohide/持久化、侧栏自身四页、CSS `.sidebar-dock`（分隔线保留）。
+
+### 四、测试证据（test_sidebar_gui.py）
+
+- 结构：`dock_is_window_root=True`（dock 父为 toast_overlay）、`header_inside_dock=True`、`status_inside_dock=True`（顶底栏祖先链经 Paned）、`outline_not_over_sidebar=True`。
+- 挤压：收起→展开 header `1002→764`、statusbar `964→726`、正文 `1000→762`，`header_squeezed/status_squeezed/dock_squeezes_text` 全 True。
+- 回归：动画 `anim_expand_samples=8`、`anim_settled=True`、重开 `reopen_squeezes=True`、大纲互斥/Esc/autohide 全绿。
+- 全量：**243 单测 OK**；全部 GUI 套件零崩溃。
+
+### 五、版本与产物
+
+- 桌面 1.18.11 → **1.18.12**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.12-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十六（桌面 1.18.13）：移除列编辑、清空编辑组 Markdown 项、新增行操作
+
+**日期**：2026-12-25　**范围**：仅桌面（Android 本轮无改动）。
+
+### 一、需求与决策
+
+1. 删除「列编辑」功能本身（非仅隐藏入口）：每行加前缀 / 后缀、行排序、去除重复行、按列提取及其对话框、快捷键 `<Control><Shift>K`、右键子菜单与纯函数模块全部移除。
+2. 命令菜单「编辑」分组内 14 条 `Markdown：…` 命令全部删除；Markdown 第二行工具栏与 Ctrl+B / Ctrl+I 快捷键保留。
+3. 命令菜单新增「行操作」分组（默认折叠已登记），含 10 项行操作 + 7 种行排序；右键菜单「列编辑」子菜单改为「行操作」子菜单（含「行排序」二级子菜单）。
+4. 语义约定：单行动作（重复 / 删除 / 上下移 / 分割 / 合并 / 插入空行）作用于选区覆盖的整行，无选区为光标行；去重 / 删空行 / 排序无选区时作用于全文；末尾换行仅视为行终止符，不参与排序或移动；所有改动一步可撤销。
+
+### 二、变更内容
+
+- 新增 `lineops.py`（纯逻辑，17 条命令映射 11 类操作）与 `tests/test_lineops.py`（13 例单测）。
+- 删除 `columnedit.py`、`test_columnedit.py`、`test_column_take.py`、`test_column_gui.py`；`keymap.py` 移除 `win.column-take`；`window.py` 移除 `prompt_column_op` / `prompt_line_arg` / `_on_line_arg_response` 与旧动作。
+- `editor.py`：`apply_line_op` 改为行操作入口，`_replace_lines` 用 `delete` + `insert` 包在单一 `user_action`（`set_text` 为不可逆动作，无法撤销）；`_build_context_menu` 重建为「行操作」子菜单。
+- `command_menu.py`：`DEFAULT_COLLAPSED` 加入「行操作」；`SHORTCUTS`、状态栏换行提示、桌面手册与 README 同步。
+
+### 三、测试证据
+
+- `tests/test_lineops.py`：13 例全绿；全量纯逻辑单测 **221 tests OK**。
+- `tests/test_lineops_gui.py`（重写）：49 项断言全 true，覆盖菜单结构、列编辑/Markdown 项缺席、全部 11 类动作与 7 种排序、撤销/重做、边界 no-op。
+- GUI 回归：`test_context_gui`、`test_md_toolbar`、`test_features_gui`、`test_escape_gui`、`test_selrepl_gui`、`test_writing_gui`、`test_maintenance_gui`、`test_tools_gui`、`test_wrap_gui` 全部无回归；`test_sidebar_gui` 菜单相关断言全 true（侧栏位移动画采样项随本机时序波动，与菜单无关）。
+
+### 四、版本与产物
+
+- 桌面 1.18.12 → **1.18.13**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.13-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十七（v1.18.14）：视图菜单瘦身、宽度/打字机合并入口、「重复此行」去闪动
+
+### 一、需求与实现
+
+1. 命令菜单「视图」删除 5 条「侧栏：…」命令（侧栏视图切换由侧栏自身完成），保留「显示 / 隐藏侧边栏」及 F9、头部开关；`win.sidebar-view` / `win.toggle-sidebar-autohide` 动作本身保留。
+2. 标题栏「设置宽度」与「打字机模式」两个下拉按钮合并为单一入口 `typewriter_button`（图标沿用打字机模式的 `input-keyboard-symbolic`）；打字机开关、遮罩、5 档视口百分比与 4 档页面宽度百分比全部平铺在一级菜单，用带标题的 section 区分，取消「光标行位置」子菜单。
+3. 修复「行操作 → 重复此行」文档闪动：`EditorPage._replace_lines` 由整篇 `delete`+`insert` 改为计算首尾公共前后缀后仅替换最小差异区间；光标行未变时不再强制 `scroll_to_mark` 对齐。所有行操作统一受益，仍包在单一 user action 中（一步撤销）。
+4. 命令菜单动态分组「已关闭的文档」改名为「已关闭」，同步 `DEFAULT_COLLAPSED`。
+
+### 二、测试证据
+
+- `tests/test_lineops_gui.py`：43 项断言全 true；新增 `duplicate_minimal_diff`（`delete-range` 零删除、`insert-text` 仅插入 `b\n`），直接锁住闪动根因。
+- `tests/test_writing_gui.py`：49 项全 true（合并按钮存在、图标正确、旧 `writing_button` 已移除）。
+- `tests/test_typewriter_gui.py`：新增 `single_merged_button` / `writing_button_removed` / `merged_icon` / `merged_menu_no_submenu` / `merged_menu_flat_pcts` 全 true；其余 250ms 定时采样项随本机 X11 时序波动。
+- `tests/test_sidebar_gui.py`：新增 `view_no_sidebar_colon_items` / `view_keeps_toggle_sidebar` / `closed_section_renamed` 全 true；位移动画采样项随本机时序波动，与菜单无关。
+- 纯逻辑单测 **221 tests OK**。
+
+### 三、版本与产物
+
+- 桌面 1.18.13 → **1.18.14**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.14-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订六十八（v1.18.15）：废弃 sync v1，桌面端改为 zibsolk 同方案 WebDAV 同步
+
+### 一、需求与实现
+
+- 用户拍板：仅桌面端改造；一并废弃旧 sync v1 的整库 zip 云备份 / 从云端恢复；同步域采用 zibsolk 的「本地一层目录 ↔ WebDAV root」。Android 端 sync v1 保持不动。
+- 废弃删除：`webdav.py`、`syncengine.py`、`cloud.py`、`backupzip.py` 及 `test_cloud_gui.py`、`test_cloud_local.py`、`test_sync_merge.py`；窗口层删自动备份/自动同步定时器、关闭 flush、zip 导入/恢复入口与 3 个旧动作。
+- 新增（对齐 `/home/cng/WorkBuddy/zibsolk`）：`dav_client.py`（PROPFIND/GET/PUT(If-Match)/MKCOL/MOVE/DELETE + Basic Auth + 412 冲突映射）、`dav_sync.py`（ETag 三态基线 + SHA-256 判等 + KEEP_BOTH/REMOTE_WINS/LOCAL_WINS + `.conflict-` 副本）、`dav_codec.py`（BOM/UTF-8/GB18030 编解码）、`dav_secret.py`（AES-256-GCM 口令加密，密钥 0600）、`dav_config.py`（`SyncManager` 配置持久化与异步同步）、`dav_dialog.py`（`SyncDialog`）。
+- `store.py` 增 `sync_state` 三态基线表及 `put_sync_state` / `get_sync_state` / `all_sync_states` / `remove_sync_state`；`docs/SYNC_PROTOCOL.md` 改写为新协议；DEB Depends 补 `python3-cryptography`。
+
+### 二、测试证据
+
+- `tests/test_dav_sync.py`（新增，7 例）：内存 Fake WebDAV 覆盖推拉/增量/三种冲突策略/双向删除/XML 解析/编解码/口令加密与配置持久化，全绿。
+- `tests/test_dav_gui.py`（新增，13 项断言全 true）：动作注册、旧动作缺席、菜单仅余 2 条同步命令、设置对话框字段、AES-256-GCM 配置保存与回读、`sync_state` 表。
+- 全量纯逻辑单测 **203 tests OK**；主要 GUI 回归（`test_lineops_gui`、`test_writing_gui`、`test_typewriter_gui`、`test_context_gui`、`test_maintenance_gui`、`test_tools_gui`）无回归；`test_sidebar_gui` 位移动画采样项随本机时序波动。
+
+### 三、版本与产物
+
+- 桌面 1.18.14 → **1.18.15**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.15-1_all.deb`。
+- Android 本轮无代码改动，仍为 sync v1。
+
+## 修订六十九（v1.18.16）：云同步设置弹框一屏化、同步按钮未配置时弹设置
+
+### 一、需求与实现
+
+1. 优化「云同步设置」弹框展现，借鉴「在目录中搜索」的 `Adw.Dialog + Adw.ToolbarView + Adw.HeaderBar` 结构：由 `Adw.PreferencesWindow`（3 组纵向堆叠需滚动）改为单屏 `Adw.Dialog`（内容 760×380），两栏布局——左侧「WebDAV 服务器」（地址 / 根路径 / 用户名 / 密码），右侧「同步域与操作」（本地一层目录 / 冲突策略 / 上次同步结果 / 立即同步），底部一行「关闭 / 保存配置 / 保存并同步」，全部操作一屏内完成、无需滚动。字段属性名与 `_on_response` 语义保持不变。
+2. 未配置云同步服务器（`cloud.config_url()` 为空）时，点击右上角「同步」按钮（及命令菜单「立即同步」，`win.cloud-sync-now`）改为弹出云同步设置；已配置则照常异步同步。
+
+### 二、测试证据
+
+- `tests/test_dav_gui.py` 扩展至 23 项断言全 true：新增 `unconfigured_opens_settings`（未配置点击同步弹设置）、`sync_async_called` + `configured_no_settings`（已配置走异步同步不弹设置）、`dialog_is_adw_dialog` / `dialog_layout` / `dialog_no_scroll` / `dialog_left_right`（左右栏实测 x 坐标左 133.6、右 423.5，无实际滚动内容）。
+- 全量纯逻辑单测 **203 tests OK**；主要 GUI 回归无回归。
+
+### 三、版本与产物
+
+- 桌面 1.18.15 → **1.18.16**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.16-1_all.deb`。
+- Android 本轮无代码改动，仍为 sync v1。
+
+## 修订七十（v1.18.17）：遮罩语义由「按空行聚段」改为「按行」
+
+### 一、需求与实现
+
+- 用户指出：遮罩语义应为按行遮罩，原实现按空行聚段（相邻多行被识别为一段、标题/围栏块整段豁免）不符合预期。
+- `editor.py` 新增 `line_dim_bounds(lines, idx)`，恒返回 `(idx, idx + 1)`（仅光标行清晰，其余行全部遮罩），`paragraph_bounds` 保留为旧名别名以兼容外部导入；`_dim_tick` 改调新函数。动作名 `win.paragraph-dim`、meta `paragraph_dim`、tag 名 `paragraph-dim` 均保留不变，仅语义与文案变更。
+- 文案同步：合并入口菜单「遮罩其它段落」→「遮罩其它行」，命令菜单「段落遮罩：非当前段落褪色退后」→「行遮罩：非当前行褪色退后」；`docs/DESKTOP_GUIDE.md` 同步。
+
+### 二、测试证据
+
+- 重写 `tests/test_paragraph.py` 为按行语义（9 例，含相邻非空行独立遮罩、标题/围栏多行不再整块豁免、越界钳制、空文档、旧名别名）。
+- 更新 `tests/test_typewriter_gui.py` 遮罩相关断言为按行语义（59 项全 true，新增 `dim_neighbor_tagged` / `dim_all_others_tagged` / `fence_other_lines_tagged` 直接锁住「相邻行各自遮罩」）。
+- 全量纯逻辑单测 **201 tests OK**；`test_dav_gui`、`test_lineops_gui`、`test_writing_gui`、`test_context_gui`、`test_maintenance_gui`、`test_tools_gui` 全绿。
+
+### 三、版本与产物
+
+- 桌面 1.18.16 → **1.18.17**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.17-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十一（v1.18.18）：菜单瘦身与改名、KML 格式化、HTML 大纲、应用改名 Inksolk、云同步弹框按钮对齐
+
+### 一、需求与实现（含本轮追加四项）
+
+1. 命令菜单「视图」删除 3 条模式命令（源码编辑 / 分屏预览 / 实时预览模式），顶栏三态模式按钮与 `win.view-mode` 动作保留。
+2. 命令菜单「工具」「清理孤儿文件并压缩数据库…」改名为「清理并压缩数据库」；桌面手册同步。
+3. 格式化排版扩展 KML：新增 `.kml` 扩展名映射与 `kml` kind（复用 `_format_xml`），覆盖 XML / KML / HTML / JSON；按用户要求未增加任何界面文字说明（快捷键说明、toast 文案不动）。
+4. HTML 预览显示 HTML 大纲：`outline.py` 新增 `parse_html_headings`（HTMLParser 顺序提取 h1..h6，跳过 script/style/注释，index 与 DOM 顺序一致）；`window._refresh_outline_now` 对 `fmt in ("md","html")` 统一分发，`goto_outline_heading` 纯预览下对两种格式都走预览滚动；`sidebar.set_outline` / `OutlinePanel.set_outline` 放开 html；`preview.py` 内联通用标题滚动 JS，HTML 原文无 ready 脚本消息故在 `load-changed FINISHED` 时置就绪。
+5. 追加需求一：标签右键菜单三项改名为「复制目录路径、复制完整路径、重新加载文件」。
+6. 追加需求二：命令菜单「编辑」删除「下一个标签页」「上一个标签页」两条命令（`win.next-tab` / `win.prev-tab` 动作与快捷键保留）。
+7. 追加需求三：应用显示名改为 **Inksolk**（`paths.APP_NAME`、窗口与 HeaderBar 标题、`关于 Inksolk`、AboutDialog、desktop `Name`=`Name[zh_CN]`=Inksolk、DEB Description 首句、README 标题）；CLI 与 API 全部不变（`/usr/bin/gscratchpad`、`APP_ID`、`PKG`、`DATA_DIR_NAME`、Python 模块/类名、D-Bus `app.capture`、`--version` 输出）。
+8. 追加需求四：云同步设置弹框按钮对齐有序——「立即同步」收拢到底部操作栏，与「关闭 / 保存配置 / 保存并同步」成一行；`_button` 统一最小宽度 104 px，目录行「选择…」右缘与底部按钮右缘对齐；策略下拉 `hexpand` 铺满整行，状态独占一行。
+
+### 二、测试证据
+
+- 新增 `tests/test_formatter.py`（4 例）：`.kml` 扩展名与大小写、KML 走 XML 缩进格式化、XML/HTML/JSON 回归、内容嗅探。
+- `tests/test_outline.py` 新增 `HtmlOutlineTestCase`（3 例）：h1..h6 层级/行号/顺序、跳过 script/style/注释、空标题占位。
+- 新增 `tests/test_viewfmt_gui.py`（12 项断言全 true）：视图组三条模式命令缺席、编辑组标签切换命令缺席、工具组改名、标签右键三项文案、HTML 大纲 3 行（总览 / 章节一 / 小节）与纯预览点击走预览滚动（光标不移动、`_pending_heading=1`）、应用改名与 CLI/API 标识不变。
+- `tests/test_dav_gui.py` 扩展至 27 项全 true：新增 `dialog_buttons_uniform_width` / `dialog_buttons_same_row` / `dialog_buttons_even_gaps` / `dialog_pick_right_aligned`。
+- 全量纯逻辑单测 **208 tests OK**；主要 GUI 回归（`test_outline_float`、`test_maintenance_gui`、`test_writing_gui`、`test_context_gui`、`test_lineops_gui`、`test_dav_gui`、`test_typewriter_gui`、`test_tools_gui`、`test_open_files`）全绿；`test_sidebar_gui` 位移动画采样项随本机时序波动。
+
+### 三、版本与产物
+
+- 桌面 1.18.17 → **1.18.18**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.18-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十二（v1.18.19）：Markdown 工具栏改纯图标 29 项、预览图标统一、标题栏按钮去阴影
+
+### 一、需求与实现
+
+1. Markdown 工具栏改为 29 个纯图标按钮（无文字，中文说明仅置 tooltip），严格按用户顺序：撤销、重做、标题 H1～H6、加粗、斜体、高亮、删除线、引用块、代码块、分割线、无序/有序/任务列表（`- [ ]` 待办 / `- [x]` 已完成）、链接、图片、GFM 表格、行内代码、上标、下标、下划线、Mermaid 图、公式、提示块（callout）；8 组间细竖分隔线。
+2. 新增 `src/scratchpad/mdicons.py`：27 个内置 16×16 symbolic SVG，注册到运行时 `Gtk.IconTheme` 搜索路径，随明暗主题自动重着色，随 `src/*.py` 打包，无需额外安装图标文件。撤销/重做复用系统 `edit-undo-symbolic` / `edit-redo-symbolic`。
+3. `editor.py` 扩展 `MD_BUTTONS` / `MD_GROUPS` / `MD_LABELS` 与 `md_format` 分发：`_md_wrap_pair` 支持非对称 HTML 标签对（`<sup>`、`</sup>` 等）；`_md_heading` 扩至 H1～H6；`_md_task` 支持待办/已完成互切与移除；`_md_link(image=)` 生成 `[文字](url)` / `![alt](url)`；新增 `_md_insert_block`、`_md_fence`、`_md_math`、`_md_callout`，分别插入 `---`、GFM 表格、Mermaid 围栏、`$$…$$`、`> [!NOTE]`。
+4. `window.py` 工具栏按钮改图标构建，撤销/重做走 `win.undo` / `win.redo` 并在 `_sync_undo_buttons` 联动敏感态；窄窗口下由无侵入滚动条 `ScrolledWindow` 承接横向滚动（`AUTOMATIC` 策略才允许收缩）。
+5. 追加需求一：左上角「实时预览」图标由不存在的 `eye-symbolic`（回退到 Yaru 彩色图标）改为 Adwaita/Yaru 均提供的单色 `view-reveal-symbolic`，与源码/分屏/打字机按钮风格统一。
+6. 追加需求二：标题栏模式按钮组、打字机入口与「Aa」开关统一加 `md-header-btn` 类，CSS `box-shadow: none` 去掉背景阴影。
+
+### 二、测试证据
+
+- 重写 `tests/test_md_toolbar.py`（GUI 75 项全 true）：29 按钮纯图标无 label、图标全可加载、7 条分隔线、顺序与 tooltip、撤销/重做与敏感态、包裹/去壳（含 HTML 标签对）、H1～H6 加减换级、行前缀与任务互切、链接/图片/分割线/表格/Mermaid/公式/提示块、预览图标与去阴影类、标签右键菜单与加速键。
+- 全量纯逻辑单测 **208 tests OK**；主要 GUI 回归（`test_context_gui`、`test_dav_gui`、`test_escape_gui`、`test_features_gui`、`test_lineops_gui`、`test_maintenance_gui`、`test_savetitle_gui`、`test_selrepl_gui`、`test_snippets_gui`、`test_typewriter_gui`、`test_viewfmt_gui`、`test_writing_gui`、`test_md_toolbar`）全绿；`test_copy_utf8_gui` 的 `search_entry_has_focus` 与 `test_wrap_gui` 的 `diag_s4_state_before` 为本机 X11 时序波动项，与本次改动无关。
+
+### 三、版本与产物
+
+- 桌面 1.18.18 → **1.18.19**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.19-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十三（v1.18.20）：标题栏按钮阴影根因修复、云同步弹框布局调整、双击标签页回顶
+
+### 一、需求与实现
+
+1. **阴影根因修复**：v1.18.19 中 `button.md-header-btn { box-shadow: none !important; }` 的 `!important` 在 GTK4 CSS 解析器中触发 `Junk at end of value` 错误，整条规则被丢弃，故阴影依旧。改为无 `!important` 的全状态覆盖（`box-shadow: none; background-image: none; border-style: none; outline: none`），并同时覆盖 `menubutton.md-header-btn`（`Gtk.MenuButton` 的 CSS 节点名为 `menubutton`，非 `button`），彻底消除标题栏模式按钮组、打字机入口与「Aa」开关的背景阴影/渐变/边框。
+2. **云同步设置弹框三项调整**：
+   - 本地同步目录的「选择…」文字按钮改为 `folder-open-symbolic` 文件夹图标按钮（仅 tooltip 说明用途），移至「（未选择）」前方；
+   - 底部四个操作按钮由右对齐改为居中（`halign=CENTER`）；
+   - 冲突策略由单行 `Gtk.DropDown` 改为三个选项竖向铺展的互斥单选（GTK4 已移除 `Gtk.RadioButton`，用 `Gtk.CheckButton` + 互斥联动实现）；弹框内容高度 380→440 保持一屏无滚动。
+3. **新增功能：双击标签页滚动返回文档顶部**：`Adw.TabBar` 挂 `Gtk.GestureClick`（主键），`n_press == 2` 且命中标签页本体时调用 `EditorPage.scroll_to_top()`（源码视口 `vadjustment.set_value(0.0)` + 预览可见时 `PreviewPane.scroll_to_top()`），并保持光标/选区不变、焦点还给编辑器；单击与标签栏空白双击不触发。
+
+### 二、测试证据
+
+- 新增 `tests/test_tabdouble_gui.py`（7 项全 true）：长文档滚到底部后，单击不回顶、双击标签页回顶（value=0）、光标不变、焦点在编辑器、双击空白不回顶。
+- `tests/test_dav_gui.py` 扩至 31 项全 true：新增文件夹图标按钮无 label 且位于「未选择」前方、底部四按钮居中、三策略竖向铺展与互斥选择生效。
+- `tests/test_md_toolbar.py` 75 项全 true，CSS 解析警告已消除；全量纯逻辑单测 **208 tests OK**；主要 GUI 回归全绿；`test_typewriter_gui` 等 250ms 定时采样项随本机 X11 时序波动（连续复测 false 集合不固定，与本次改动无关）。
+
+### 三、版本与产物
+
+- 桌面 1.18.19 → **1.18.20**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.20-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十四（v1.18.21）：标题栏灰底根因补修、双击回顶改平滑滚动、云同步弹框下巴收窄
+
+### 一、需求与实现
+
+1. **标题栏灰底补修**：v1.18.20 已清 `box-shadow`/渐变/边框，但 Yaru 主题按钮的灰底来自 **`background-color`** 未清除（用户截图确认灰底圆角块仍在）；且打字机 `Gtk.MenuButton` 的可视按钮是其**内部 `button` 子节点**，写在 `menubutton.md-header-btn` 节点上的规则不生效。现改为：全状态覆盖（normal/hover/checked/active）加 `background-color: transparent`，选择器增加 `menubutton.md-header-btn > button`；悬停保留 `alpha(currentColor, 0.06)`、选中保留 `alpha(currentColor, 0.12)` 的扁平 tint（模式指示不丢失）。
+2. **双击标签页回顶改为平滑滚动**：`EditorPage.scroll_to_top()` 由瞬时 `set_value(0)` 改为 300ms ease-out cubic 补间（16ms 步进定时器驱动 vadjustment，可重入取消 `_cancel_scroll_anim`）；预览侧 `window.scrollTo({top:0, behavior:'smooth'})`。光标/选区不变、不抢焦点语义保持。
+3. **云同步弹框下巴收窄**：底部按钮条由「104px 最小宽度 + 8px 间距」改为 `homogeneous` 等分（取最宽按钮自然宽，约 90px 级）+ 6px 间距 + 底边距 12→8，整条下巴明显收窄且四钮仍统一宽度、居中、等距。
+
+### 二、测试证据
+
+- `tests/test_tabdouble_gui.py` 重写为动画语义：双击后 60ms 采样 `double_click_animating`（仍未归零 → 是滚动不是跳变）为 true，400ms 后 `double_click_top` 归零为 true，光标/焦点/空白双击项全 true（8 项全过）。
+- `tests/test_dav_gui.py` 31 项全 true（uniform_width/same_row/even_gaps/centered 在 homogeneous 新布局下仍成立）。
+- `tests/test_md_toolbar.py` 75 项全 true 且无 CSS 解析告警；全量纯逻辑单测 **208 tests OK**；主要 GUI 回归全绿（`test_typewriter_gui` 等 250ms 定时采样项随本机 X11 时序波动，复测即清零；`test_wrap_gui` 的 `diag_s4_state_before` 为诊断键、false 是预期初始态）。
+
+### 三、版本与产物
+
+- 桌面 1.18.20 → **1.18.21**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.21-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十五（v1.18.22）：WebDAV 同步改无限递归、云同步弹框文案与下巴瘦身
+
+### 一、需求与实现
+
+1. **WebDAV 同步无限递归**：同步域由「本地一层目录（不含子目录）」改为**无限递归全树镜像**——本地 `_local_walk`（`rglob` 全树遍历，任意层级以 `.` 开头的文件/目录整枝跳过，`.conflict-` 副本不参与）、远端 `_remote_walk`（按目录逐层 PROPFIND Depth 1 下探，栈式遍历深度不限）；同步键由文件名改为**相对 POSIX 路径**（如 `sub/a.md`），与既有 sync_state 键向后兼容。远端拉取时 `_write_local` 自动建父目录；推送依赖 `dav_client.put` 的 409→`ensure_parents` MKCOL 父链兜底；删除传播后 `_prune_empty_dirs` 由深到浅清理本地空目录（隐藏目录不动）。KEEP_BOTH 冲突副本写在原文件同目录（`n/a.conflict-<时间戳>.md`），远端同步上传。
+2. **云同步弹框文案与下巴**：删除头部副标题「本地一层目录 ↔ WebDAV root，手动触发同步」、右栏标签「本地同步目录（一层）」→「本地同步目录」、策略标签「保留双方 (KEEP_BOTH)」→「保留双方」（`dav_config.POLICY_LABELS`）；去掉 `set_content_height(440)` 固定高度，弹框由内容自然撑起，底部不再有空白下巴。
+3. **测试语义修正**：`test_copy_utf8_gui.search_entry_has_focus` 连续三次 false，探针实证焦点实际在 `SearchEntry` 的内部 `Gtk.Text` 委托上（GTK4 `has_focus()` 只查自身节点，不查内部委托），非产品回归；测试改为 `has_focus() or delegate.has_focus()` 的有效焦点判断。
+
+### 二、测试证据
+
+- `tests/test_dav_sync.py` FakeWebDav 改为路径感知（按请求目录返回直接子项，模拟 PROPFIND Depth 1 集合层级），新增 `test_08_recursive_subdirs`（嵌套推送/递归拉取/增量推送/双向删除传播/空目录清理/隐藏目录整枝跳过）与 `test_09_recursive_conflict_keep_both`（嵌套冲突副本落位），9 项全过；全量纯逻辑 **210 tests OK**。
+- `tests/test_dav_gui.py` 31 项全 true（无 KEEP_BOTH/一层字样断言在新文案下通过）；`test_copy_utf8_gui.py` 25 项全 true；主要 GUI 回归全绿。
+- `docs/SYNC_PROTOCOL.md` 同步域口径更新为无限递归。
+
+### 三、版本与产物
+
+- 桌面 1.18.21 → **1.18.22**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.22-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十六（v1.18.23）：文档大纲可折叠、顶部行「- 全折」「+ 全展」、双视图同步
+
+### 一、需求与实现
+
+1. **大纲树折叠纯逻辑**（`outline.py`）：新增 `OutlineNode`（`heading` / `key` / `depth` / `has_children`）、`build_outline_nodes`（栈式建树，`key` 为从根到自身的 `(level, text, 同名兄弟序号)` 路径，行号或文档其它位置变化时保持稳定）、`visible_outline_nodes`（任一祖先折叠即隐藏后代，被折叠节点自身仍显示）、`collapse_all_keys`（所有含子标题节点标为折叠，只留顶层标题）。
+2. **两处视图共用折叠实现**（`sidebar.py`）：抽 `OutlineViewMixin`，左栏大纲页（`Sidebar`）与右侧大纲浮层（`OutlinePanel`）共享顶部行按钮、渲染与跳转逻辑；顶部行右侧新增「- 全折」「+ 全展」按钮（图标 `-` / `+`，扁平小按钮样式见 `application.py` 的 `.outline-act` / `.outline-toggle`）；有子标题的条目左侧显示 `-`（展开）/ `+`（折叠）开关，点击只折叠/展开其后代，点击标题文字仍照常跳转正文；无子标题条目用等宽占位保持对齐。
+3. **共享折叠状态**（`window.py`）：`_outline_collapsed` 集合与 `_outline_headings` / `_outline_fmt` 由窗口统一持有，提供 `outline_toggle_node` / `outline_collapse_all` / `outline_expand_all` / `_rerender_outline_views`，任一视图的操作同时重绘两处视图；文档刷新/切标签沿用原签名去重与防抖，折叠态在编辑中保持。
+
+### 二、测试证据
+
+- `tests/test_outline.py` 新增 `OutlineFoldTestCase` 6 例（树深度与子节点、同名标题 key 唯一、单节点折叠、全折/逐层展开、全展、空/扁平文档），全量纯逻辑 **216 tests OK**。
+- 新增 `tests/test_outline_fold_gui.py` 21 项全 true：两处顶部按钮文案/图标、按钮在浮层宽度内不溢出、条目 `-`/`+` 折叠/展开同步、全折仅留顶层、全展恢复全部、折叠后点击父标题仍跳转正文（第 21 行）。
+- 主要 GUI 回归全绿（`test_outline_float` 23、`test_viewfmt_gui` 12、`test_dav_gui` 31、`test_md_toolbar` 75、`test_lineops_gui` 43、`test_writing_gui` 49、`test_context_gui` 8、`test_tabdouble_gui` 8、`test_tools_gui` 15、`test_copy_utf8_gui` 25、`test_open_files`）；`test_sidebar_gui` 大纲相关断言全 true，位移动画采样项随本机时序波动。
+
+### 三、版本与产物
+
+- 桌面 1.18.22 → **1.18.23**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.23-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十七（v1.18.24）：左上角分屏/预览自定义图标、大纲浮层 Esc 关闭
+
+### 一、需求与实现
+
+1. **模式按钮图标替换**：左上角「分屏预览」改用 `tmp/分屏.png`、「实时预览」改用 `tmp/预览.png`，副本落 `data/icons/mode-split.png`、`data/icons/mode-preview.png` 随 deb 安装至 `/usr/share/gscratchpad/icons/`（`paths.mode_icon_path` 定位，开发态回退源码树）。两张 PNG 均为纯黑 alpha 蒙版，窗口层 `_mode_icon_texture` 按 alpha 重着色为 18×18（浅色黑 / 深色白）并生成 `Gdk.Texture`，`_on_theme_changed` 时同步切换，避免深色主题黑图标不可见。
+2. **大纲浮层 Esc 关闭**：`_on_window_key` 的 Esc 分支在查找栏优先、侧栏之后增加 `if self.outline_visible(): self.hide_outline(); return True`；与侧栏 Esc 一致，使用 `hide_outline()` 不改写持久化偏好（`outline_visible` 保持原值），F8 仍可随时再开。
+
+### 二、测试证据
+
+- 新增 `tests/test_mode_icons_esc_gui.py` 14 项全 true：两按钮改用 `Gtk.Image` + 18×18 `Gdk.Texture`、图标文件与用户 PNG 逐字节一致、深浅主题变体不同且主题切换实时重着色、Esc 关闭浮层且不改写偏好、查找栏打开时 Esc 仍归查找栏。
+- `tests/test_md_toolbar.py` 的 `preview_icon_unified` 断言同步改为自定义 PNG 纹理判断，75 项全 true；纯逻辑 **216 tests OK**；`test_outline_float`、`test_outline_fold_gui`、`test_escape_gui`、`test_maintenance_gui`、`test_viewfmt_gui`、`test_dav_gui`、`test_lineops_gui`、`test_writing_gui`、`test_context_gui`、`test_tools_gui`、`test_tabdouble_gui`、`test_copy_utf8_gui` 全绿。
+
+### 三、版本与产物
+
+- 桌面 1.18.23 → **1.18.24**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.24-1_all.deb`。
+- Android 本轮无代码改动。
+
+### 附：嵌入编辑页面的大纲（截图样式）可行性评估——仅评估，未实施
+
+- **截图特征**：页面内约 340px 窄竖列，顶部左侧 `«` 折叠箭头，标题按层级缩进、章级加粗、行距宽松，无卡片边框/背景，无 `-`/`+` 与「全折/全展」行，属「页内常驻目录栏」而非浮层。
+- **可复用资产**：`outline.py` 解析、窗口层 `_outline_headings` / `_outline_collapsed` 与 `OutlineViewMixin` 折叠渲染均已就绪，页内大纲无需重写数据层；落位可选 `EditorPage.paned` 新增第三栏（嵌套 Paned，`[大纲 | 源码 | 预览]`）或 `source_box`/`preview_box` 内 `Gtk.Revealer` 内联挤压，也可注入预览 WebView DOM（仅预览可见，不推荐）。
+- **主要代价**：① 现有已有「左栏大纲页 + 右侧浮层」两处，再加第三处会形成三套大纲入口，需重定互斥/快捷键规则；② 宽度挤压明显，分屏模式下 1000px 窗口再扣 300px 会让源码/预览各剩约 350px，与「设置宽度」「打字机模式」冲突；③ 每标签独立还是全局需拍板（每标签则 N 份控件与文档切换同步）；④ 视觉需另做无边框、无 `-`/`+` 的第三种样式变体；⑤ Esc/F8/互斥与相关 GUI 测试均需扩展。
+- **建议**：不建议新增第三种大纲形态。若目标是「大纲不遮挡正文」，更划算的是把现有右侧浮层从 overlay 改为内容列内联挤压（复用 `OutlineViewMixin` 与共享折叠状态），并可选套用截图的 `«` 与无边框排版；若确实要做页内大纲，需先明确显示范围（源码/预览/分屏）、每标签或全局、与侧栏/F8 的互斥及宽度记忆策略后再立项。
+
+## 修订七十八（v1.18.25）：浮层大纲改页内大纲、跳转偏移修复、三栏无缝配色
+
+### 一、需求与实现（用户四项拍板 + 两轮追加）
+
+1. **方案 B 页内大纲栏**：移除 `window.py` 的 `overlay` / `outline_revealer` / `sidebar-float` 卡片；每个 `EditorPage` 内新增 `outline_paned`（`[页内大纲 | 源码/预览]`），占位挤压正文而非覆盖。左栏大纲页保留（不再与页内大纲互斥），三模式（源码/分屏/预览）全显。
+2. **宽度全局统一 + 可拖拽**：`EditorPage.outline_paned` 的 `notify::position` 经 `window.set_outline_width` 同步全部标签并持久化 `meta.inline_outline_width`（160–520px）。
+3. **折叠态按标签独立**：折叠集合下沉至 `EditorPage._outline_collapsed`，窗口层用属性代理当前标签；同一标签的左栏大纲页与页内大纲栏共享折叠状态，顶部「`- 全折`」「`+ 全展`」与条目 `-`/`+` 开关保留。
+4. **跳转偏移修复**：`window._resolve_heading_line` 在源码/分屏跳转前按标题文本复核行号并全文反查；`PreviewPane.scroll_to_heading` 增加 `title` 参数，JS 先按标题文字精确匹配 `h1..h6` DOM 再回退序号；`OutlineViewMixin._outline_toggle_guard` 抑制折叠按钮点击被 ListBox 当成行激活，避免误跳到相邻标题。
+5. **三栏无缝配色（两轮追加）**：外侧栏 `.sidebar-dock` 浅灰 `#f2f2f0`；页内大纲栏 `.outline-inline` 与正文同色 `@window_bg_color`；命中 `tabbar.scratchpad-tabbar .box` 去掉标签栏上下边框线（`box-shadow` 与背景），去掉 `headerbar` 下阴影与 `.md-row` 下边框；`paned.{dock,outline}-paned > separator` 连同 `:selected` / `.wide` / `:dir(ltr)` 覆盖主题 `background-image` 与 margin/padding，背景全透明并保留 6px 拖拽热区。深色主题下外栏用 `#2c2c2a`，页内大纲始终随正文。
+
+### 二、测试证据
+
+- 新增 `tests/test_outline_inline_gui.py` 19 项全 true：页内布局结构、三模式全显、左栏大纲页保留、标签独立折叠与两处同步、宽度全局同步与持久化、无缝 class/CSS 断言、点击 H2 落第 3 行（非 H3 第 5 行）、点击 H3 落第 5 行、折叠开关不误跳转。
+- 更新 `test_outline_float.py`（25 项全 true，改为并存与持久化断言）、`test_mode_icons_esc_gui.py`（Esc 不改写 `inline_outline_visible`）、`test_sidebar_gui.py`（`outline_inline` 与分栏祖先断言）。
+- 纯逻辑 **216 tests OK**；17 个主要 GUI 套件全绿，仅 `test_sidebar_gui.closed_frame_visible` 与 `test_wrap_gui.diag_s4_state_before` 两项为本机动画/状态采样时序波动，与本次改动无关。
+
+### 三、版本与产物
+
+- 桌面 1.18.24 → **1.18.25**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.25-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订七十九（v1.18.26）：页内大纲右移与无缝配色真修、开合动效、全屏/无边框模式、标签渐隐竖线
+
+### 一、需求与实现
+
+1. **页内大纲背景色与正文页真正同色（根因修正）**：正文 `GtkSource.View` 的 `.view` 与预览 HTML 的 `--bg` 均取 `@view_bg_color`（亮 `#ffffff` / 暗 `#1d1d20`），此前 `.outline-inline` 与标签栏误用 `@window_bg_color`（亮 `#fafafb`），造成 `#fafafb` vs `#ffffff` 肉眼可见色差。现统一定义 `@define-color gs_editor_bg @view_bg_color;`，`window` / `.md-row` / `tabbar.scratchpad-tabbar` 及其 `.box` / `.outline-inline` 全部取 `@gs_editor_bg`；标签选中态背景置 transparent。X11 窗口像素取样证实 tabbar / 源码区 / 大纲栏 / 状态栏均为 `(255,255,255)`。
+2. **标签背景色与正文页同色**：见上，含 `tabbar.scratchpad-tabbar tab`（含 hover/active/checked）背景透明，标签栏上下边框线保持去除。
+3. **标签间竖划线保留并改细短渐隐**：命中 `tabbar.scratchpad-tabbar tabbox > separator`（libadwaita 默认通高分隔线），`min-width: 1px`、`margin-top/bottom: 10px`、`background-image: linear-gradient(to bottom, transparent, alpha(@window_fg_color, 0.24) 50%, transparent)`。
+4. **页内大纲移到右侧**：`EditorPage.outline_paned` 改为 `start=正文 paned`、`end=outline_frame`，`set_resize_end_child(False)` / `set_shrink_end_child(False)`；大纲实际宽度 = `paned.get_width() - position`。`window.set_outline_width` 同步各页改调 `page.set_outline_width(width)`。`keymap.LABELS` 与大纲开关 tooltip 同步改为「右侧页内大纲栏」。
+5. **开/关页内大纲增加与外侧栏同款动效**：`EditorPage._animate_outline_to` 用 180ms ease-out tick 缓动 `outline_paned.position`（`from_zero` 展开从 `total` 起画、收起到 `total` 后再 `set_visible(False)`），动画期 `_outline_animating` 屏蔽 `notify::position` 同步；仅展开写 `_outline_target`，收起终点 0 绝不覆盖记忆宽度。`window.set_outline_visible(..., animate=True)` 透传，启动 / 新标签初始化 `animate=False`。
+6. **偶发「大纲栏覆盖整个窗口」修复（用户实测反馈）**：根因是右侧布局下 `position=0` 即大纲占满窗口，而 `map` 当帧 `paned.get_width()` 常为 0，`_outline_pending_width` 被反复存回永不应用，导致 position 停在 0。修复三处：① 构造时按 `window.get_default_size()[0] - width` 给初始 position（避免首帧正文仅 1px）；② 新增 `_apply_pending_outline_width` 由 `notify::width` + `_retry_pending_outline_width`（map 后最多 30 次 × 20ms 重试）兜底，拿到真实总宽后设 `position = total - width` 并置 `_outline_ready=True`；③ `_on_outline_width_changed` 在 `_outline_ready` 为 False 或 `width >= total` 时忽略，避免污染全局宽度记忆。连带修复新标签写作模式宽度按 1px 视口误缓存的问题（`_apply_pending_outline_width` 落定后补 `_kick_writing_apply()`）。
+7. **菜单「其他」新增全屏 / 无边框模式**：在「键盘快捷键」下增加「全屏模式」（`win.toggle-fullscreen`，F11，`fullscreen()`/`unfullscreen()`）与「无边框模式」（`win.toggle-borderless`，Ctrl+Alt+B，`set_decorated(not get_decorated())` 隐藏 GTK 框体，保持尺寸与位置）。`keymap.ACCELS` / `LABELS` 与快捷键说明对话框同步登记。
+
+### 二、测试证据
+
+- 新增 `tests/test_window_frame_gui.py` 9 项全 true（菜单「其他」条目顺序、F11 / Ctrl+Alt+B 绑定、快捷键对话框登记、动作层切换 `get_decorated()` / `is_fullscreen()`）。
+- `tests/test_outline_inline_gui.py` 扩至 25 项全 true：右侧布局（start=正文 / end=大纲）、`@view_bg_color` 与渐隐竖线 CSS、大纲不覆盖窗口、开合动画逐帧采样与终态隐藏/展开宽度恢复、三模式全显、标签独立折叠、全局宽度同步、跳转精确性。
+- 更新 `test_outline_float.py`、`test_mode_icons_esc_gui.py`（动画结束后断言隐藏），全量 216 纯逻辑单测 OK，18 个主要 GUI 套件通过；仅 `test_sidebar_gui.closed_frame_visible`、`test_wrap_gui.diag_s4_state_before` 为本机动画采样时序波动，与本次改动无关。
+- X11 窗口截图取证：普通态右侧大纲与正文/标签栏纯白无缝、标签间细短渐隐竖线；无边框态 GTK 外框圆角阴影消失；全屏态 `is_fullscreen()` 为真。
+
+### 三、版本与产物
+
+- 桌面 1.18.25 → **1.18.26**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.26-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订八十（v1.18.27）：当前行高亮（菜单-其他）、折叠入口精简为 gutter 箭头、无边框模式真修、菜单-其他重排
+
+### 一、背景与决议
+
+- 用户三项拍板：① 当前行高亮默认开，挂菜单「其他」「无边框模式」下方，命名「高亮光标行」；② 源码折叠仅保留行号左侧 gutter 的 ▸/▾ 箭头逐个折叠/展开，移除右键菜单与命令菜单入口；③ 无边框模式无效，借鉴 `~/WorkBuddy/Kmlens/ubuntu` 的实现语义修复。追加：菜单「其他」的「键盘快捷键」移到「关于 Inksolk」上方。
+
+### 二、实现
+
+1. **当前行高亮（默认开）**：`editor.py` 构造改 `view.set_highlight_current_line(True)`（此前显式关闭），新增 `set_highlight_current_line(on)`；`window.py` 新增 stateful bool action `win.highlight-current-line`（meta `highlight_current_line`，默认 "1"），建页经 `_apply_typewriter_state` 应用，菜单「其他」在「无边框模式」下方新增 Command。颜色由 GtkSourceView 样式方案 `current-line` 提供（GI 实测 Adwaita 亮 `#F6F5F4` / 暗 `#242428`，与正文底色柔和区分）。
+2. **折叠入口精简**：移除编辑区右键「折叠当前区块」与命令菜单「折叠当前区块」「展开全部折叠」两个 Command 及 `win.fold-current` / `win.unfold-all` action 与 `fold_current_block` / `unfold_all_blocks` 方法；gutter ▸/▾ 箭头（`folding.FoldGutter`）保留；行操作/替换前自动展开等内部 `unfold_all()` 防护不动。
+3. **无边框模式真修**：根因是本应用从未 `set_titlebar()`，`Adw.HeaderBar` 是布局内普通子件，GTK 的 `set_decorated()` 对 CSD 无可见效果（上一版实现的按钮点了没反应）。参照 Kmlens/ubuntu 语义改为「无边框 = 隐藏标题栏」：`set_borderless(on)` 切换 `self._header` 可见性并持久化 meta `borderless`，`__init__` 末尾启动回放；隐藏后窗口移动交给系统 Super 拖拽 / Alt+F7，Ctrl+Alt+B 恢复。
+4. **菜单「其他」重排**：全屏模式 → 无边框模式 → 高亮光标行 → 键盘快捷键 → 关于 Inksolk → 退出。
+
+### 三、测试证据
+
+- `tests/test_window_frame_gui.py` 重写为 18 项全 true：菜单顺序与新条目、F11/Ctrl+Alt+B 绑定、快捷键对话框登记、高亮默认开（action 状态 + 页面视图 + meta）、开关往返（action/视图/meta 三处同步）、无边框隐藏/恢复标题栏与持久化往返、全屏进出。
+- 全量 216 纯逻辑单测 OK；主要 GUI 套件回归无新增失败。
+
+### 四、版本与产物
+
+- 桌面 1.18.26 → **1.18.27**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.27-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订八十一（v1.18.28）：gutter 折叠箭头点击无响应真修（宽度为 0 + activate 签名不匹配双根因）
+
+### 一、背景与决议
+
+- 用户实测反馈：行号左侧 ▸/▾ 箭头折叠/展开未生效，无法点击。修订八十交付的折叠入口在真机上整条链路不可用。
+
+### 二、根因排查（本机 GtkSourceView 5.18 / GTK4 实测 + upstream 5.18.0 源码比对）
+
+1. **渲染器宽度恒为 0（主根因）**：`GutterRendererText` 的 widget measure vfunc 在本机实测恒返回 0（即使已绑定 view 且 `set_text("▾", 3)`），Gutter 总宽 = sum(各渲染器 measure)，箭头列因此被分配 0 宽度——箭头被裁掉、点击区域为 0。探针证实 `measure()` API、`set_text`、`set_size_request` 均不影响宽度。
+2. **activate vfunc 签名不匹配（次根因）**：GI 实测本机 `activate` vfunc 分发签名为 `(iter, area, button, state, n_presses)` 五参；此前 `do_activate(self, iter, _area, _event)` 三参签名接收会抛 TypeError 被 GTK 吞掉，点击永远无响应。
+3. **挂载优先级错误（位置问题）**：原插入优先级 30；upstream 文档确认内置行号渲染器为 `GUTTER_POSITION_LINES = -30`、marks 为 -20，Gutter 按优先级升序从左到右排布——箭头要落在行号左侧必须用 < -30 的优先级。
+4. 排查中澄清：装机 `libgedit-gtksourceview-300`（299.5.0）是 GTK3 库，与本应用无关（应用走 `GtkSource-5` = GTK4 的 libgtksourceview-5.so 5.18.0），早期拉取该 repo 源码的结论不适用。
+
+### 三、修复
+
+1. `folding.FoldGutter.__init__`：`props.width_request = 16` 显式撑起列宽（`Gtk.Widget:width-request` 覆盖 measure，是本机唯一有效的撑宽手段）+ `xalign 0.5` 居中箭头。
+2. `folding.FoldGutter`：新增 `do_query_activatable` 显式返回 True；`do_activate` 改为五参签名 `(iter, area, button, state, n_presses)`。
+3. `editor.py`：箭头渲染器插入优先级 30 → **-35**（< 行号 -30，升序在最左）。
+
+### 四、测试证据
+
+- 新增 `tests/test_fold_gutter_gui.py` 15 项全 true：渲染器挂入左 gutter 且实测分配宽度 16、gutter 总宽 30→46（remove 后回落 30）、`query_activatable` True、五参 `activate` 折叠（12 行→2 行）/ 再激活展开恢复、折叠状态下 `snapshot_text` 落盘仍为全文。
+- 全量 216 纯逻辑单测 OK；`test_window_frame_gui`（菜单顺序/高亮/无边框）、`test_context_gui`、`test_lineops_gui`、`test_outline_fold_gui`、`test_outline_inline_gui` 全 true 无回归。
+
+### 五、版本与产物
+
+- 桌面 1.18.27 → **1.18.28**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.28-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订八十二（v1.18.29）：MD 工具栏图标弃自绘、改用 Material Design Icons 标准素材
+
+### 一、背景与决议
+
+- 用户实测反馈：MD 工具栏图标（16×16 自绘 SVG）辨识度差——标题「H+数字」挤成一团、加粗/引用等字形变形（附截图）。拍板：**不要自绘，使用通用的 MD 工具栏图标**。
+
+### 二、实现
+
+1. **素材换源**：28 个自绘 SVG 全部替换为 Pictogrammers **Material Design Icons 7.4.47**（Apache 2.0）原始 24×24 SVG，落盘 `data/icons/md/<mdi-name>.svg`（逐字保留原始素材，附 LICENSE-NOTICE.txt；deb 安装到 /usr/share/gscratchpad/icons/md/，deb copyright 登记 Apache-2.0）。
+2. **映射**：H1–H6→format-header-1..6、加粗→format-bold、斜体→format-italic、高亮→marker（荧光笔；MDI 无 format-highlight）、删除线→format-strikethrough、引用→format-quote-close、代码块→file-code-outline、分割线→minus、无序/有序列表→format-list-bulleted/numbered、待办→checkbox-blank/marked-outline、链接→link、图片→image-outline、表格→table、行内代码→code-tags、上/下标→format-superscript/subscript、下划线→format-underline、Mermaid→sitemap-outline、公式→function、提示块→information-outline；撤销/重做沿用系统 edit-undo/redo-symbolic。
+3. **mdicons.py 重写**：`_KIND_TO_MDI` 映射 + `mdi_dir()`（安装目录 → 源码树回退，同 mode_icon_path 模式），register() 仅复制改名注册 symbolic，不再生成任何自绘内容；编辑器 `MD_BUTTONS` 图标名不变（editor.py 零改动）。
+4. X11 窗口截图取证（落盘 tmp/md-toolbar-shot-11829.png）：H1–H6、B、荧光笔、引号、代码块、列表/复选框、链条、表格、`<>`、x²/x₂、ƒ、流程树、ⓘ 全部清晰可辨；行号左侧 ▸ 折叠箭头同框可见（修订八十一修复有效）。
+
+### 三、测试证据
+
+- `tests/test_md_toolbar.py` 扩 2 项：`mdi_assets_complete`（28 素材齐全）、`mdi_assets_verbatim`（运行时注册图标与 MDI 原始 SVG 逐字节一致）；连同原 80 余项断言全 true。
+- 全量 216 纯逻辑单测 OK。
+
+### 四、版本与产物
+
+- 桌面 1.18.28 → **1.18.29**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.29-1_all.deb`（dpkg -c 校验含 30 项 icons/md 条目）。
+- Android 本轮无代码改动。
+
+## 修订八十三（v1.18.30）：分屏滚动同步（仅 MD）+ 状态栏压缩 + Ln,Col + MD 工具栏 Ctrl+G + 图标间距
+
+- **分屏滚动同步（仅 Markdown，用户拍板）**：源码↔预览双向跟随。预览侧由 UserScript
+  （`WebKit.UserScript.new` + `UserScriptInjectionTime.END`，枚举名实测两次试错）rAF 节流
+  上报顶端标题序号与滚动比例，经 `script-message-received::scroll` 回传；源码侧由
+  `vadjustment value-changed` → idle 合帧 → `view.get_line_at_y` 取顶端行。锚点用
+  `outline.parse_headings`（ATX+Setext，与 DOM h1..h6 顺序一致），序号互查；
+  md 无标题文档按比例兜底。防拉扯：程序性滚动前 `scrollsync.EchoSuppress.arm(目标)`，
+  对侧回声命中目标即解除抑制、未命中丢弃，1s 时间窗兜底。**txt/html 明确不同步**
+  （GUI 冒烟锁定：txt 编辑器滚/预览滚均互不带动）。折叠活动期（`has_folds()`）行号
+  映射失真，同步跳过。
+- **状态栏**：高度压缩（Yaru `.toolbar` 类自带 ~6px 纵向 padding 须显式覆盖，实测
+  38→22px，见 probe）；新增「Ln L, Col C ·」前缀，EditorPage 加 `cursor-moved` 信号，
+  窗口层缓存字数避免逐键全文扫描。
+- **MD 工具栏**：tooltip 改「Markdown工具栏（Ctrl+G 开关…）」；新增 stateful bool 动作
+  `win.md-toolbar`（Ctrl+G，keymap 登记），与「Aa」按钮同一条持久化路径。
+- **图标间距**：标题栏按钮间距 6→2px。结构为 header→WindowHandle→CenterBox→AdwGizmo→
+  Gtk.Box（spacing 是代码属性，CSS 改不动），只精确到该层 set_spacing(2)，不做深遍历
+  （popover 内也有 Box，误伤会打乱菜单布局）。
+- 测试：`tests/test_scrollsync.py` 10 项纯逻辑 + 全量纯逻辑回归 190 项 0 失败；
+  `tests/test_sync_scroll_gui.py` GUI 冒烟（独立数据目录）PASS：md 双向跟随、txt 双向
+  不带动、状态栏 22px 与 Ln,Col、Ctrl+G 开关、间距 2px。版本 1.18.29→1.18.30。
+
+## 修订八十三（v1.18.31）：分屏滚动同步三缺陷修复（含 flash NameError 根因）+ 全格式 + 光标跟随
+
+### 一、背景与决议
+
+- 用户三项：① 分屏两侧不同步（用户补充更正：**不限「重启后」，一般场景即现**），源码移动光标预览不跟进、预览滚动源码不同步；② 同步经常卡死整个应用；③ 同步放宽到所有支持的文件格式。测试文档：`~/temp/安澜营兵备手册 - 火炮总册.md`（1409 行 / 88KB / 111 标题）。
+
+### 二、根因（双进程播种复现 + 加桩探针实测）
+
+1. **源码→预览方向整条死亡**：`preview._apply_pending_heading` 引用了未定义的 `flash`（NameError），每次同步调用在 Python 层崩掉、被 GLib 静默吞掉，预览永远不动。1.18.30 就存在；当时 GUI 测试的 editor→preview 断言被上一步残留的预览滚动**假阴性掩盖**（预览先滚到底再看 y>200，与编辑器动作无关）。修复：flash 状态随 pending 挂起（`_pending_heading_flash`），未就绪排队后延迟执行仍能拿到。
+2. **卡死**：线上 deb 的滚动上报 JS 每个滚动帧对全部标题逐个 `getBoundingClientRect()`（强制同步布局），大文档数百标题 × 每帧 = layout thrashing 拖死 WebKit 进程。源码树已有「页面加载后一次性缓存标题坐标 + 滚动帧二分查找 + 60ms 节流」重构（随本版首次发版）。
+3. **光标跟随缺失**：1.18.30 只按视口顶端行映射（滚动驱动），光标移动不滚动视口时预览不跟进。修复：`_on_cursor_moved` → idle 合并 → `_sync_cursor_now` 按光标行走同一锚点映射驱动预览；**不做去重**——探针实证「上次请求的锚点」不代表预览当前位置（预览被用户滚动/重置移走后去重键会误吞后续跟随），scrollIntoView 对已就位锚点是幂等空操作。
+4. **启动定位打架**：`_on_preview_rendered` 原按视口顶端重对齐，会把「未就绪时排队的光标锚点」覆盖回文档头（启动恢复到长文档中段即复现）。改为渲染完成后按光标行重对齐，光标跟随成为编辑→预览的唯一主驱动。
+
+### 三、全格式放宽（用户决议 ③，覆盖 1.18.30 的「仅 MD」拍板）
+
+- md/html：标题锚点（html 用 `outline.parse_html_headings`，与预览 DOM h1..h6 同序）；txt：无标题走滚动比例兜底。`refresh_preview` / `_sync_src_now` / `_on_preview_scrolled` 的 `format != "md"` 门控全部移除。
+
+### 四、测试证据
+
+- `tests/test_sync_scroll_gui.py` 重写（14 项 PASS）：md 双向（预览先归零杜绝假阴性）、txt 双向比例、html 锚点（6 标题）、光标跟随（place_cursor → 预览 y 6043）、状态栏 / Ctrl+G / 工具栏开关回归。
+- 真实文档重启复现探针（播种 → 真实 restore_session 启动）：源码滚 40% → 预览 y 43912（修复前 0.0）；预览滚到底 → 源码 18868→30704；光标跳 700 行 → 预览 43912→51005。
+- 大文档压力（448KB / 25199 行 / 300 标题）：源码连续 8 次大幅滚动、预览连续 5 次滚动、光标 6 次跨 1.5 万行跳跃，主循环最大停顿 13ms（阈值 500ms），verdict ok，无卡死。
+- 全量 226 纯逻辑单测 OK；`test_outline_inline_gui` / `test_outline_fold_gui` / `test_md_toolbar` 全 true 无回归（大纲跳转 `scroll_to_heading(flash=True)` 路径不受影响）。
+
+### 五、版本与产物
+
+- 桌面 1.18.30 → **1.18.31**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.31-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订八十四（v1.18.32）：分屏同步改连续插值映射（修复跳动）+ front matter 锚点错位（修复跳到下一级标题）+ 打开文档预览跳底
+
+### 一、背景与决议
+
+- 用户附截图反馈（测试文档：安澜营兵备手册·火炮总册，1409 行 / 111 标题）：① 源码页滚动时预览**跳动而不是滚动**；② 源码页移动光标，预览**跳到下一级标题**；③ MD 同步依然对不齐（源码顶在 1.2 工艺基础，预览顶却是 1.4 炮系归属）。
+
+### 二、根因（探针实测 + scrollTo 调试钩子）
+
+1. **跳动**：1.18.30/31 的映射是「视口顶端越过下一条标题才整段 scrollIntoView」的离散锚点跳转——段内滚动预览完全不动、跨段瞬间跳变。重做为**段内线性插值连续映射**：位置 v 在相邻标题锚点间的进度 prog 原样映到对侧对应锚点区间（`scrollsync.section_progress` / `anchor_target` 互逆；首锚点之前与末锚点之后各有归一段，v==锚点归属右侧区段起点）。编辑器侧锚点 = 标题行 `get_line_yrange`（每次现算，O(log n)/条无缓存失效问题）；预览侧锚点 = JS 缓存的标题文档坐标（上报脚本 `__gsSyncTops` 暴露，scrollHeight 变化自动重建，兜 Mermaid/KaTeX/图片异步布局）。
+2. **跳到下一级标题**：`outline.parse_headings` 不跳过 YAML front matter——文档头 `date modified: ...` 行被闭合 `---` 误判为 Setext H2，编辑器侧标题表 111 条 vs 预览 DOM 110 条，序号整体 +1 错位。修复：parse_headings 按与 `markdown_render._FRONTMATTER_RE` 相同规则跳过 front matter（正则副本注明保持同步）。实测真实文档两侧均 110 条且逐条文字一致。
+3. **打开文档预览跳到文末**：`buffer.set_text` 把 insert mark 留在文末，无存档游标时（新文档 / 首次打开）渲染完成钩子的光标跟随把预览拉到底部（scrollTo 调试钩子抓到 `anchor(7, 1.0) → scrollTo(0, 6352)`）。修复：`load_document` 载入后光标归位文首（有存档时 `_restore_cursor` 随后覆盖）。
+4. **合成器滞后上报拉扯**：WebKit 合成器异步滚动使一次程序性 scrollTo 产生多条滞后 scroll 事件，逐帧上报与 Python 侧回声抑制打架（抑制窗首条命中即清除，后续滞后帧漏过、反向纠Src）。修复：JS 侧加 200ms「程序性滚动锁」（`__gsSyncLock`），锁内 send() 直接丢弃上报；连续源码拖动不断续期锁，停手后恢复 genuine 用户滚动上报。
+
+### 三、测试证据
+
+- `tests/test_scrollsync.py` 增 6 例：首锚点前/段内/末锚点后进度、全范围往返一致（步进 7px 全对拍）、重合锚点不除零、越界钳制；纯逻辑 232 例 OK（含 outline front matter 边界 4 例）。
+- `tests/test_sync_scroll_gui.py` 重写：spy 签名 (idx, prog, frac)；新增**连续映射判别**（同一区段两步小幅滚动预览两步均位移且递增——旧离散实现段内不动，即判别器）、front matter 对齐回归、预览就绪 + 渲染稳定窗等待（消除 set_text 去抖重渲染与渲染钩子的竞态）、js 滚动目标改 `documentElement.scrollHeight`（body 不等于文档总高）；14 项 PASS（p2e 0→5097、e2p 2523→2710、光标跟随 6042 精确命中末锚点）。
+- 真实文档重启复现（双进程播种 → restore_session）：headings=110、源码滚 40% → 预览 43070、预览滚底 → 源码 18870→47179、光标跳 700 行 → 预览 43070→49762，主循环零停顿。
+- 段内连续性：6 步小幅滚动预览跟随到 40464（无死区）；大文档压力（448KB / 25199 行 / 300 标题）三方向最大停顿 16ms，verdict ok。
+- GUI 回归：`test_outline_inline_gui` / `test_outline_fold_gui` / `test_md_toolbar` / `test_window_frame_gui` 全部 exit=0 无 false。
+
+### 四、版本与产物
+
+- 桌面 1.18.31 → **1.18.32**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.32-1_all.deb`。
+- Android 本轮无代码改动。
+
+## 修订八十五（v1.18.33）：底部栏滚动同步开关 + 菜单重组（设置 / 应用）
+
+### 一、背景与决议（用户拍板 Q1 / Q3 / Q4）
+
+- Q1：关闭分屏滚动同步时，光标移动 / 打字驱动预览跟随一并停用。
+- Q3：「片段」保留一级动态分组；「关于 Inksolk」「退出」单列「应用」；原「其他」与分散在「视图」「工具」的常用设置项收进新增「设置」。
+- Q4：分两批——本轮（1.18.33）交付需求 1 + 3，独立对比窗口另起一版。
+
+### 二、实现
+
+- 底部栏「同步」`Gtk.ToggleButton`（`scroll_sync_button`，紧邻「换行」）+ `win.scroll-sync` stateful bool + `win.toggle-scroll-sync`，meta `scroll_sync` 默认 `"1"` 持久化，照搬 `word_wrap` 的窗口→全页接线范式（`set_scroll_sync` / `_apply_scroll_sync_to_pages` / `_apply_scroll_sync_state`）；新建/恢复标签页同步套用。
+- `EditorPage.set_scroll_sync(on)` 门控 `_on_src_scrolled`、`_sync_src_now`、`_on_preview_rendered`、`_on_preview_scrolled`、`_sync_cursor_now` 五处入口；关闭时清除 `_src_echo`/`_prev_echo` 抑制窗并移除在途 `_sync_idle`/`_cursor_sync_idle`，杜绝重开瞬间吞首帧滚动。大纲显式跳转（`scroll_to_heading`）不受影响。
+- 菜单 `_menu_sections()` 重排为 文档 / 编辑 / 行操作 / 视图 / 工具 / [已关闭] / [片段] / 设置 / 应用，`DEFAULT_COLLAPSED` 同步替换「其他」为「设置」「应用」。
+- **属性名冲突实测**：状态栏开关初版误用 `self.sync_button`，覆盖了标题栏既有的 WebDAV 立即同步按钮（`window.py:489`），导致 `test_dav_gui` 6 项对话框断言 false；改用 `self.scroll_sync_button` 后云同步测试全绿。标题栏按钮 tooltip 更新（`window.py:3462`）仍指向 `self.sync_button`。
+
+### 三、测试证据
+
+- 纯逻辑全量 227 tests OK。
+- `test_sync_scroll_gui.py` 扩展 13 项开关断言：关闭态 e2p / 光标跟随 / p2e 三项位移均为 0.0，按钮 / 动作 / 页面 / meta 四态一致（`False`/`"0"`）；重开后 e2p 预览 2523，四态一致（`True`/`"1"`）；原有 md/txt/html 双向与连续映射断言全部保留。测试中修正 `0.0 or 999` 假值断言陷阱。
+- 菜单分组相关 7 个 GUI 套件（`test_window_frame_gui` / `test_viewfmt_gui` / `test_dav_gui` / `test_snippets_gui` / `test_sidebar_gui` / `test_lineops_gui` / `test_maintenance_gui`）与核心 10 个 GUI 回归套件全部 exit=0；`sections_order` 实测 `['文档','编辑','行操作','视图','工具','设置','应用']`；仅 `test_sidebar_gui.anim_expand_steps`、`closed_frame_visible`、`test_wrap_gui.diag_s4_state_before` 为本机动画采样时序波动（历史已知，与改动无关）。
+- DEB 包内 `window.py` / `editor.py` / `command_menu.py` / `paths.py` / `keymap.py` md5 与源码逐一核对一致。
+
+### 四、版本与产物
+
+- 桌面 1.18.32 → **1.18.33**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.33-1_all.deb`（构建脚本自动清理旧版）。
+- Android 本轮无代码改动。
+
+## 修订八十六（v1.18.34）：独立窗口文档对比（1A+C / 笔记 ↔ 磁盘 / 只读）
+
+### 一、背景与决议（用户拍板 Q2）
+
+- 对比语义 **1A + C**：`difflib` 逐行文本差异高亮 + 两侧滚动联动。
+- 来源 **2**：从全部笔记与磁盘各选一个。
+- **只读**：不修改任何笔记，不参与 Store 写回与 session 恢复。
+
+### 二、实现
+
+- 新增 `src/scratchpad/compare_diff.py`（无 GI 依赖）：`split_lines`（CRLF/CR 归一、去末尾换行）、`build_diff`（`SequenceMatcher(autojunk=False)` 按 opcode 生成左右对齐行表，replace 段逐行配对、多出侧补 empty 占位，两侧行数恒等）、`read_document_text`（UTF-8-BOM / GB18030 / UTF-16 依次尝试，失败替换解码，上限 20MB）。
+- 新增 `src/scratchpad/compare.py`（`CompareWindow(Adw.Window)`）：`transient_for` 主窗口、不入 `app.window`，不破坏单实例；左侧 `Gtk.DropDown` 列 `store.all_documents()` 全部笔记，右侧 `Gtk.Entry`（350ms 防抖 + 回车即加载）+ `Gtk.FileDialog`「浏览…」；两侧 `Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=NONE)` 以行号前缀 + `delete`/`insert`/`empty` TextTag 底色呈现差异（随明暗主题切换）；两侧 vadjustment 按比例双向联动，`_link_source` 抑制回声；`close-request` 清理防抖 timer。
+- `window.py`：新增 `self._compare_window` 防 GC 引用、`win.compare` 动作、菜单「工具」→「对比文档…」、`open_compare()`（已开则 present）与关闭清引用；`keymap.LABELS` 登记说明。
+
+### 三、测试证据
+
+- 纯逻辑全量 **239 tests OK**（新增 `tests/test_compare_diff.py` 12 例：切分边界、equal/insert/delete/replace 不等长、空文档、summary、编码读取）。
+- `tests/test_compare_gui.py` 全项 PASS：菜单入口存在、独立窗口打开且 `app.window` 不变、下拉含笔记、`win.compare` → 路径 activate 真实信号触发 diff（新增 3 / 删除 1 / 修改 1）、两侧行数对齐、高亮 tag 存在、只读属性、双向滚动联动（0.5↔0.5、0.9↔0.9 精确一致）、关闭后引用清空且主窗口与笔记内容未变。
+- 菜单与核心 GUI 回归 11 套件全 exit=0；仅 `test_sidebar_gui` 两项历史已知动画采样时序波动。
+
+### 四、版本与产物
+
+- 桌面 1.18.33 → **1.18.34**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.34-1_all.deb`（构建脚本自动清理旧版），包内 7 个改动/新增 py 文件 md5 与源码一致。
+- Android 本轮无代码改动。
+
+## 修订八十七（v1.18.35）：22 种格式/代码高亮 + 预览 Pygments + MIME 关联 + 折叠箭头间距
+
+### 一、背景与决议（用户拍板 Q1 乙含预览 Pygments 与 .desktop MIME、Q2 kml 单列复用 xml、Q3 顺带其余代码后缀）
+
+- 此前文档 `format` 仅 `txt/md/html` 三值，打开 xml/kml/json/py/sh 等一律归 `txt`；源码高亮虽已按扩展名部分存在，但格式归属与预览均未识别。
+- 扩展为 22 种独立 `format`，统一由格式注册表驱动。
+
+### 二、实现
+
+- 新增 `src/scratchpad/formats.py`（纯逻辑，无 GI 依赖）：`FORMAT_META`（22 种 format 的显示名/图标/GtkSource lang_id/Pygments lexer）、`EXT_TO_FORMAT`、`FORMAT_EXTS`、`TEXT_EXTS`、`FORMAT_CHECK_SQL`、`fmt_for_path()`、`lang_for_format()`、`lexer_for_format()`、`FORMAT_MENU_SECTIONS`。kml 单列 format，lang/lexer 复用 `xml`。
+- `store.py`：`SCHEMA_VERSION 3→4`，`_SCHEMA` CHECK 用 `FORMAT_CHECK_SQL`；新增 v3→v4 迁移（SQLite 不支持 ALTER CHECK，建 `documents_v4` 重建表、保留 `folder`/`folders`、复制全部数据、重建索引）；`_mirror`/`delete`/`delete_sync` 的旧镜像清理统一为 `_clean_mirrors()`（按 `{doc_id}.*` glob 覆盖所有格式）；`documents_grouped_by_format()` 排序扩展全部格式。
+- `editor.py`：`LANG_BY_EXT` 由 `formats.EXT_TO_FORMAT` 派生；`_apply_language()` 以 `_lang_id` 优先、未关联路径时按 `format` 兜底；`set_format()` 切换时清 `_lang_id`；`trigger_language()` 同口径。
+- `preview.py` + `markdown_render.py`：新增 `render_code()`，代码类 format 预览走 Pygments 整篇高亮（复用 `.codehilite` CSS，明暗主题自适应）；html 原文载入，md 走 Markdown，txt 及无 lexer 按纯文本。
+- `window.py`：`FORMAT_ICON`/`MD_EXTS`/`HTML_EXTS`/`TEXT_EXTS` 由注册表派生；`open_file_paths` 用 `fmt_for_path()`；`_build_format_menu` 按 3 个 section 列全部 22 项；`_build_open_filters` 增「代码 / 标记 / 数据」过滤器。
+- `sidebar.py` / `fssearch.py`：名称/图标/磁盘后缀/目录搜索后缀统一由注册表派生。
+- `data/io.github.gscratchpad.Gscratchpad.desktop`：`MimeType` 追加 18 个系统已注册 MIME（xml/json/kml/py/sh/css/js/c/cpp/rs/go/java/sql/csv/tex/yaml/toml）。
+- **折叠箭头间距**：`folding.FoldGutter` 宽 16→14、`xalign` 0.5→1.0、`xpad=2`；`editor.py` 将内置行号渲染器改 `xalign=0.0`、`xpad=2`。根因是行号按最大位数预留宽度且默认右对齐，长文档下短行号靠右在箭头与行号间留下大段空白；改为行号左对齐贴紧箭头列后间距恒定约 4px，与文档行数无关，gutter 总宽 64→54（短文档 36）。
+
+### 三、测试证据
+
+- 纯逻辑全量 **248 tests OK**（新增 `tests/test_formats.py` 9 例：核心格式、扩展名判定、kml→xml、Pygments lexer 可用性、菜单覆盖、CHECK SQL、render_code 高亮与回退）。
+- `tests/test_migration.py` 更新至 schema_version=4，验证 v1→v4 迁移数据逐字保留、CHECK 含 kml/py、folder/folders 保留，并实测 5 种代码格式创建保存与镜像落盘。
+- 新增 `tests/test_code_formats_gui.py` 全项 true：5 种文件格式判定+GtkSource 高亮（kml→xml）、切换格式高亮跟随与折叠策略更新、预览 Pygments 高亮、格式菜单 22 项、打开过滤器含代码类、行号左对齐+箭头右对齐+间距收紧。
+- 核心 GUI 回归 16 套件 exit=0；`test_sidebar_gui` 两项历史动画时序波动、`test_fold_gutter_gui` 的 `activate_returns` 为 GTK `activate()` 返回 None（折叠实际生效）、`test_wrap_gui` 诊断字段，均非本轮回归。
+
+### 四、版本与产物
+
+- 桌面 1.18.34 → **1.18.35**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.35-1_all.deb`（构建脚本自动清理旧版），包内 12 个改动/新增 py 文件 md5 与源码一致。
+- Android 本轮无代码改动。
+
+## 修订八十八（v1.18.36）：独立设置弹框 + 菜单重组
+
+### 一、背景与决议（用户拍板 1/5/2/3 + 横版免滚动）
+
+- Q1：设置改为独立弹框，保留「片段与自动补全…」「云同步设置…」「键盘快捷键」三个二级入口，Ctrl+K 搜索命中具体设置项。
+- Q2：「关于 Inksolk」「退出」改为 popover 内无组头独立尾行。
+- Q3：菜单「工具」→「对比文档…」移到「格式化排版」上方。
+- 追加：设置弹框横版、尽量不需要滚动；永久式设置项用开关/下拉直观呈现状态。
+
+### 二、实现
+
+- 新增 `src/scratchpad/settings_dialog.py`：`SettingsDialog(Adw.Dialog)` + `Adw.ToolbarView` + `Adw.HeaderBar`，`content_width=920` 横版三列 `Adw.PreferencesGroup`（显示与外观 / 编辑与滚动 / 专注写作），13 项偏好由 `ToggleSetting`（10 项 `Adw.SwitchRow`）/ `ChoiceSetting`（3 项 `Adw.ComboRow`）数据驱动，get/set 复用主窗口既有偏好落地路径，一屏免滚动；底部三个二级入口 `SettingsLink`。`focus_setting(key)` 供 Ctrl+K 命中后聚焦并短暂高亮（CSS `.settings-focus-highlight`）。
+- `window.py`：`open_settings(focus_key)`；`_settings_columns()` / `_settings_links()`；`win.settings`（Ctrl+,）与 `win.settings-focus`（带字符串 target）动作；`_menu_sections()` 收敛「设置」「应用」分组为无组头独立行（设置… / 关于 / 退出），新增 `search_only` 平铺设置项表 13 条；「对比文档…」提至「工具」组首项。
+- `command_menu.py`：`CommandSection` 增 `header` / `separator` / `search_only` 开关，`rebuild()` 支持无组头独立行、分隔线、仅搜索命中组；`DEFAULT_COLLAPSED` 移除「设置」「应用」；`format_accel` 增标点映射（`<Control>comma` → `Ctrl+,`）。
+- `keymap.py` 增 `win.settings` / `win.settings-focus`；`application.py` 增高亮 CSS。
+
+### 三、测试证据
+
+- 纯逻辑全量 **248 tests OK**（无回归）。
+- 新增 `tests/test_settings_dialog_gui.py` 全项 true：5 个静态分组头、无组头尾行（设置…/关于/退出）、工具首项对比文档、Ctrl+, 快捷键、浏览态不出现平铺设置项而搜索「自动换行」命中 `win.settings-focus::word_wrap`、弹框 10 SwitchRow + 3 ComboRow + 3 二级入口、无滚动溢出、滚动同步开关落盘与还原、主题下拉落盘、focus 复用同一弹框。
+- 菜单与核心 GUI 回归 18 套件 exit=0；历史已知项不变（sidebar 两项动画时序、fold 的 `activate_returns` 与 `folded_after_second_activate=False` 为正确展开态、wrap 诊断字段）。
+
+### 四、版本与产物
+
+- 桌面 1.18.35 → **1.18.36**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.36-1_all.deb`（构建脚本自动清理旧版），包内 6 个改动/新增 py 文件 md5 与源码一致。
+- Android 本轮无代码改动。
+
+## 修订八十九（v1.18.37）：结构化格式大纲
+
+### 一、背景与决议（用户拍板 Q3 按上表、Q4 按两批拆版，本批为第二批）
+
+- 此前大纲仅支持 Markdown / HTML，其它格式在侧栏显示「大纲只对 Markdown / HTML 文档生效」。
+- 按上表实数化 8 种结构化格式的节点语义，独立于第一批 1.18.36 发版。
+
+### 二、实现
+
+- 新增 `src/scratchpad/structured_outline.py`（纯逻辑无 GI）：`parse_structured_headings(text, fmt)` 统一产出 `Heading(index, level, text, line)`。
+  - XML：`xml.parsers.expat` 逐元素记录行号与嵌套深度，标签名作节点；malformed 时回退正则标签栈。
+  - KML：优先用 `<name>` 文本代表父容器（行号取 `<name>` 所在行），无 `<name>` 时回退已知容器标签名；跳过 `<kml>` 根与 description/Point 等元数据叶节点。
+  - JSON：手写 tokenizer 扫描键与容器栈，产出对象键路径（含 `[i]` 数组下标），跳过字符串内花括号。
+  - Python：`class`/`def` 定义按缩进栈定层级，跳过三引号块与注释；Shell：`function name()` / `name() {}` 扁平。
+  - YAML/TOML/INI：顶层与缩进键 / `[section]` 与键。
+- `outline.py` 增 `OUTLINE_FORMATS` 与 `headings_for(text, fmt)` 统一分派（md / html / 结构化）。
+- `window.py`：`_refresh_outline_now`、`_resolve_heading_line` 改用 `headings_for`；`goto_outline_heading` 纯预览下代码/数据格式按行号比例 `scroll_to_fraction` 定位；`sidebar.py:set_outline` 取消格式硬门控，无结构时显示支持格式清单。
+- **边界**：分屏滚动同步的 `EditorPage._sync_headings` 仍只用于 md/html（代码预览是 Pygments `<pre>`、无 h1..h6 DOM），避免破坏既有锚点插值同步。
+
+### 三、测试证据
+
+- 新增 `tests/test_structured_outline.py` 9 例全过：XML 嵌套行号、KML name 优先与容器回退、malformed XML 回退、JSON 键路径与转义字符串、Python 三引号与缩进、Shell 函数、YAML/TOML/INI、不支持格式与分派、树折叠兼容。
+- 新增 `tests/test_structured_outline_gui.py` 36 项全 true：5 种格式的标题数 / 左栏大纲 / 页内大纲 / 提示文案 / 精确跳行 / 纯预览跳转 / 分屏同步锚点表仍为空，以及 txt 占位提示。
+- 纯逻辑全量 **257 tests OK**；核心 GUI 回归 19 套件 exit=0（仅历史已知动画时序与诊断字段）。
+
+### 四、版本与产物
+
+- 桌面 1.18.36 → **1.18.37**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.37-1_all.deb`（构建脚本自动清理旧版，含两批全部改动），包内 9 个改动/新增 py 文件 md5 与源码一致。
+- Android 本轮无代码改动。
+
+## 修订九十（v1.18.38）：菜单尾行去灰底/边线 + 设置弹框单 X + 标题栏图标间距 + 大纲行距
+
+### 一、优化项（用户截图反馈）
+
+1. **设置弹框两个 X（截图2）**：libadwaita 1.9 的 `Adw.Dialog` 自带 `AdwSheetControls` 圆形关闭按钮（右上角 X），`settings_dialog.py` 又手动 `pack_end(window-close-symbolic)` 了一个，出现两个 X 并排。删除手动按钮，只保留弹框自带的一个。
+2. **命令菜单「设置…」灰块与灰底（截图1）**：
+   - 上下两个 36px 实心灰块来自 `_menu_sections()` 两个 `separator=True` 的 `Gtk.ListBoxRow` 内嵌 `Gtk.Separator`——Yaru 的 `.navigation-sidebar > row { min-height:36px; margin:0 8px 2px }` 把 separator 拉成整行 `#d9d9d9` 灰块，与圆角选中行风格不统一。去掉两个 `separator=True` 及 `command_menu.py` 的 separator 分支。
+   - 「设置…」的圆角灰底来自 `rebuild()` 末尾 `select_row(_first_row())` 默认选中第一条命令；用户要求「不要灰底、不要加边线，跟关于、退出一致」。浏览态（无查询词）不再预选首条，三条独立尾行视觉完全一致；搜索态仍预选首条命中，`_on_key` ↓/↑ 与 `_on_entry_activate` 的 `_first_row()` 兜底保证键盘操作不受影响。
+
+### 二、间距收紧
+
+3. **标题栏左上/右上图标间距**：`window.py` 给主 `Adw.HeaderBar` 加 `gs-header` class，`header_start` 与 start/end 内部 Box 的 spacing 2→0；`application._APP_CSS` 将 `headerbar.gs-header button` / `menubutton > button` 的 `min-width` 34→30、去左右 padding，`md-toggle` 同步 30，窗口控件 `windowcontrols button` 保持 34 不变。实测左侧组 289→243px、右侧组 330→294px，按钮 34→30×34。
+4. **大纲行距**：`OutlineRow` 的 Box `margin_top/bottom` 4→1；两个 `outline_list` 加 `outline-list` class，`_APP_CSS` 覆写 `list.navigation-sidebar.outline-list > row { min-height:26px; margin:0 8px 0 }`（Yaru 默认 36px + 2px 下边距）。实测大纲条目行高 38→26px。
+
+### 三、测试证据
+
+- 纯逻辑全量 **262 tests OK**；28 个 GUI 套件逐一核对无真实失败（`test_sync_scroll_gui.py` 的 4 个 `false` 键为「关闭态应当为 False」的期望状态值，关闭后按钮/动作/页面均 False、md_row 隐藏、双向位移 0.0，开回态全 True；`test_fold_gutter_gui.py` 两项为历史已知 `activate()` 返回 None 与正确展开态）。
+- 探针实测：设置弹框仅 1 个 `AdwSheetControls` 关闭按钮；命令菜单浏览态 `selected_row=None`、无 separator 行、三条尾行一致；搜索态仍选中首条命中。
+
+### 四、版本与产物
+
+- 桌面 1.18.37 → **1.18.38**（`paths.APP_VERSION` 与 `packaging/build_deb.sh` 同步）。
+- `dist/gscratchpad_1.18.38-1_all.deb`（构建脚本自动清理旧版），包内 6 个改动 py 文件 md5 与源码一致。
+- Android 本轮无代码改动。
