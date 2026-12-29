@@ -2023,6 +2023,7 @@ class EditorPage(Gtk.Box):
         menu.append_submenu("行操作", ops)
         menu.append("历史版本", "win.versions")
         menu.append("格式化排版", "win.format-doc")
+        menu.append("管道外部命令…", "win.pipe")
         menu.append("简体 → 繁体", "win.convert-s2t")
         menu.append("繁体 → 简体", "win.convert-t2s")
         return menu

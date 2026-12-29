@@ -211,6 +211,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._folder_dialog = None  # 目录搜索/替换对话框（防 GC）
         self._compare_window = None  # 独立文档对比窗口（防 GC）
         self._versions_dialog = None  # 版本历史弹框（防 GC）
+        self._pipe_dialog = None  # 管道外部命令弹框（防 GC）
+        self._goto_dialog = None  # Goto Anything 弹框（防 GC）
+        self._goto_line_dialog = None  # 跳转到行弹框（防 GC）
         self._settings_dialog = None  # 独立设置弹框（防 GC）
         self.snippets: list[snippets.Snippet] = []
         self._snippet_actions: list[str] = []
@@ -219,6 +222,15 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         # WebDAV 云同步（对齐 zibsolk：本地一层目录 ↔ WebDAV root，手动触发）
         self.cloud = SyncManager(self.store)
         self.cloud.on_status = self._on_cloud_status
+        from . import dav_direct
+
+        self.remote_registry = dav_direct.RemoteRegistry(self.store)
+        from .sftp_direct import SftpRegistry
+
+        self.sftp_registry = SftpRegistry(self.store)
+        self._dav_open_dialog = None
+        self._dav_conflict_dialog = None
+        self._sftp_config_dialog = None
 
         style = Adw.StyleManager.get_default()
         style.connect("notify::dark", self._on_theme_changed)
@@ -497,7 +509,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         # 工具栏常驻显示（不自动收回），状态持久化到 meta。
         self.md_toggle = Gtk.ToggleButton(
             label="Aa",
-            tooltip_text="Markdown工具栏（Ctrl+G 开关，第二行常驻显示）",
+            tooltip_text="Markdown工具栏（Ctrl+G）",
         )
         # md-toggle 类：CSS 统一为 34×34（与图标按钮一致）+ normal 字重
         # （libadwaita 给所有 button 默认 bold，须显式覆盖）
@@ -758,6 +770,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 [
                     Command("新建标签", "win.new-tab", keywords="new tab 新建 笔记"),
                     Command("打开本机文件…", "win.open-file", keywords="open 打开 文件"),
+                    Command("打开远程文件（WebDAV）…", "win.dav-open", keywords="webdav remote 远程 打开"),
+                    Command("打开 SFTP 文件…", "win.sftp-open", keywords="sftp ssh remote 远程 打开"),
                     Command("保存到本机文件", "win.save-file", keywords="save 保存 写入"),
                     Command("重命名标签", "win.rename-tab", keywords="rename 改名"),
                     Command("插入图片…", "win.insert-image", keywords="image 图片 插图"),
@@ -771,6 +785,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("重做", "win.redo", keywords="redo 重做"),
                     Command("查找…", "win.find", keywords="find search 搜索 查找"),
                     Command("查找与替换…", "win.replace", keywords="replace 替换"),
+                    Command("跳转到行…", "win.goto-line", keywords="goto line 行号 跳转"),
+                    Command("快速跳转（Goto Anything）…", "win.goto-anything", keywords="goto anything fuzzy 模糊 快速 搜索 文件 符号"),
                     Command("关闭标签", "win.close-tab", keywords="close 关闭"),
                     Command("永久删除当前文档…", "win.delete-doc", keywords="delete 删除"),
                 ],
@@ -812,6 +828,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("对比文档…", "win.compare", keywords="compare diff 对比 差异 文档"),
                     Command("版本历史…", "win.versions", keywords="version history 版本 历史 快照 恢复 restore"),
                     Command("格式化排版", "win.format-doc", keywords="format 格式化 排版"),
+                    Command("管道外部命令…", "win.pipe", keywords="pipe filter 管道 外部命令 sort awk"),
                     Command("简体 → 繁体", "win.convert-s2t", keywords="convert 简繁 繁体"),
                     Command("繁体 → 简体", "win.convert-t2s", keywords="convert 简繁 简体"),
                     Command("在目录中搜索…", "win.fs-search", keywords="search 目录 搜索 files"),
@@ -1145,6 +1162,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         add("new-tab", lambda *_: self.new_tab())
         add("open-file", lambda *_: self.open_file())
+        add("dav-open", lambda *_: self.open_dav_file())
+        add("sftp-open", lambda *_: self.open_sftp_file())
         add("save-file", lambda *_: self.save_active_to_file())
         add("close-tab", lambda *_: self.close_current_tab())
         add("rename-tab", lambda *_: self.rename_current())
@@ -1161,6 +1180,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         )
         add("find", lambda *_: self._current_page() and self._current_page().show_search(False))
         add("replace", lambda *_: self._current_page() and self._current_page().show_search(True))
+        add("goto-line", lambda *_: self.open_goto_line())
+        add("goto-anything", lambda *_: self.open_goto_anything())
         add(
             "copy-as-encoding",
             lambda _a, value: (
@@ -1197,6 +1218,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("reopen-doc", self._on_reopen_doc, GLib.VariantType.new("s"))
         add("set-format", self._on_set_format, GLib.VariantType.new("s"))
         add("format-doc", lambda *_: self.format_current_doc())
+        add("pipe", lambda *_: self.open_pipe_dialog())
         add("convert-s2t", lambda *_: self.convert_current_doc("s2t"))
         add("convert-t2s", lambda *_: self.convert_current_doc("t2s"))
         add("undo", lambda *_: self.undo_current(redo=False))
@@ -2885,6 +2907,391 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         self._run_tool_async_region(page, f"正在转换为{target}", work, done)
 
+    # ================================================================== 管道外部命令
+
+    def open_pipe_dialog(self) -> None:
+        """弹出命令输入条：历史预设下拉 + 命令输入框；选区优先，无选区整篇（Q3A）。"""
+        from . import pipe
+
+        page = self._current_page()
+        if page is None:
+            return
+        raw = self.store.get_meta("pipe_history", "") or ""
+        history = [line for line in raw.split("\n") if line.strip()][:10]
+        presets = list(dict.fromkeys(history + list(pipe.PRESET_COMMANDS)))
+        entry = Gtk.Entry(
+            text=presets[0] if presets else "",
+            placeholder_text="如 sort -u / awk '{print $1}' / jq .",
+            activates_default=True,
+            hexpand=True,
+        )
+        dropdown = Gtk.DropDown.new(Gtk.StringList.new(presets), None)
+        dropdown.set_tooltip_text("历史与常用命令")
+        dropdown.connect(
+            "notify::selected",
+            lambda *_: entry.set_text(
+                presets[dropdown.get_selected()]
+                if 0 <= dropdown.get_selected() < len(presets)
+                else ""
+            ),
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box.append(entry)
+        box.append(dropdown)
+        dialog = Adw.AlertDialog(
+            heading="管道外部命令",
+            body="有选区时处理选中文字，无选区时处理整篇；命令通过 /bin/sh 执行，stdout 回写编辑器。",
+        )
+        dialog.set_extra_child(box)
+        dialog.add_response("cancel", "取消")
+        dialog.add_response("ok", "执行")
+        dialog.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("ok")
+        dialog.connect("response", self._on_pipe_response, page, entry, presets)
+        self._pipe_dialog = dialog
+        dialog.present(self)
+
+    def _on_pipe_response(self, dialog, response, page, entry, presets) -> None:
+        self._pipe_dialog = None
+        if response != "ok":
+            return
+        cmd = entry.get_text().strip()
+        if not cmd:
+            self.show_status("管道命令为空", 3)
+            return
+        merged = list(dict.fromkeys([cmd] + [c for c in presets if c != cmd]))[:10]
+        self.store.set_meta("pipe_history", "\n".join(merged), wait=False)
+        from . import pipe
+
+        def work(text):
+            return pipe.run_pipe(cmd, text).text
+
+        def done(p, result, region):
+            if region is None:
+                self._replace_page_text(p, result)
+            else:
+                self._replace_region(p, region, result)
+            self._save_page(p)
+            self.show_status(f"管道命令已完成：{cmd[:40]}", 4)
+
+        self._run_tool_async_region(page, "管道命令", work, done)
+
+    # ================================================================== 快速跳转 / 跳转行号
+
+    def open_goto_line(self) -> None:
+        """Ctrl+J：输入 1 基行号并定位（复用 page.goto_line）。"""
+        page = self._current_page()
+        if page is None:
+            return
+        entry = Gtk.Entry(placeholder_text="行号（从 1 开始）", activates_default=True)
+        dialog = Adw.AlertDialog(
+            heading="跳转到行",
+            body=f"当前文档共 {page.buffer.get_line_count()} 行",
+        )
+        dialog.set_extra_child(entry)
+        dialog.add_response("cancel", "取消")
+        dialog.add_response("ok", "跳转")
+        dialog.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("ok")
+        dialog.connect("response", self._on_goto_line_response, page, entry)
+        self._goto_line_dialog = dialog
+        dialog.present(self)
+
+    def _on_goto_line_response(self, dialog, response, page, entry) -> None:
+        self._goto_line_dialog = None
+        if response != "ok":
+            return
+        raw = entry.get_text().strip()
+        try:
+            line = int(raw)
+        except ValueError:
+            self.show_status("请输入有效行号", 3)
+            return
+        if line < 1:
+            self.show_status("行号从 1 开始", 3)
+            return
+        if self._pages.get(page.doc_id) is not page:
+            return
+        page.goto_line(line)
+        page.view.grab_focus()
+
+    def open_goto_anything(self) -> None:
+        """Ctrl+P：笔记库 + 可选项目目录的模糊快速跳转。"""
+        from .goto_dialog import GotoDialog
+
+        project_dir = self.store.get_meta("goto_project_dir", "") or ""
+        dialog = GotoDialog(
+            docs=self.store.all_documents(),
+            project_dir=project_dir,
+            on_doc=self.open_document,
+            on_file=self._goto_open_file,
+            on_project_dir_chosen=self._on_goto_project_dir_chosen,
+        )
+        self._goto_dialog = dialog
+        dialog.present(self)
+
+    def _goto_open_file(self, path: str) -> None:
+        self.open_file_paths([path])
+
+    def _on_goto_project_dir_chosen(self, path: str) -> None:
+        self.store.set_meta("goto_project_dir", path, wait=False)
+        self.show_status(f"项目目录已设为：{path}", 4)
+
+    # ================================================================== 远程文件直编（WebDAV / SFTP）
+
+    @staticmethod
+    def _run_bg(work, done) -> None:
+        """后台线程执行 work() → 主线程回调 done(value, exc)，不阻塞 UI。"""
+        import threading
+
+        box = []
+
+        def run():
+            try:
+                box.append((work(), None))
+            except Exception as exc:  # noqa: BLE001
+                box.append((None, exc))
+            GLib.idle_add(lambda: (done(*box[0]), False)[1])
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _gateway_for(self, scheme: str):
+        """按绑定协议构造网关；配置缺失返回 None。"""
+        from . import dav_direct
+        from .sftp_direct import SftpGateway
+
+        if scheme == "sftp":
+            p = self.sftp_registry.profile
+            return SftpGateway(p) if p is not None else None
+        cfg = self.cloud.config
+        return dav_direct.WebDavGateway(cfg) if cfg is not None else None
+
+    def open_dav_file(self) -> None:
+        """打开远程文件（WebDAV）：复用已配置的云同步凭据。"""
+        cfg = self.cloud.config
+        if cfg is None:
+            self.show_status("尚未配置 WebDAV，请先在「云同步设置…」中填写服务器与凭据", 6)
+            return
+        from . import dav_direct
+        from .dav_open_dialog import DavOpenDialog
+
+        gateway = dav_direct.WebDavGateway(cfg)
+        dialog = DavOpenDialog(
+            gateway,
+            on_open=lambda path, entry: self._on_dav_file_chosen(path, entry, gateway, "webdav"),
+            title="打开远程文件（WebDAV）",
+            subtitle=cfg.server_url,
+        )
+        self._dav_open_dialog = dialog
+        dialog.present(self)
+
+    def open_sftp_file(self) -> None:
+        """打开远程文件（SFTP）：无配置时先粘贴 sftp:// 完整链接。"""
+        from .sftp_direct import SftpGateway, parse_sftp_url
+
+        if self.sftp_registry.profile is None:
+            entry = Gtk.Entry(
+                placeholder_text="sftp://user:pass@host:22/path",
+                activates_default=True,
+            )
+            dialog = Adw.AlertDialog(
+                heading="配置 SFTP 连接",
+                body="粘贴完整 sftp:// 链接（账号、密码、端口与远端根路径），连接信息加密保存。",
+            )
+            dialog.set_extra_child(entry)
+            dialog.add_response("cancel", "取消")
+            dialog.add_response("ok", "连接")
+            dialog.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("ok")
+            dialog.connect("response", self._on_sftp_config_response, entry)
+            self._sftp_config_dialog = dialog
+            dialog.present(self)
+            return
+        self._open_sftp_browser()
+
+    def _on_sftp_config_response(self, _dialog, response, entry) -> None:
+        from .sftp_direct import parse_sftp_url
+
+        self._sftp_config_dialog = None
+        if response != "ok":
+            return
+        profile = parse_sftp_url(entry.get_text())
+        if profile is None:
+            self.show_status("SFTP 链接格式不正确，应为 sftp://user:pass@host:port/path", 5)
+            return
+        self.sftp_registry.save(profile)
+        self._open_sftp_browser()
+
+    def _open_sftp_browser(self) -> None:
+        from .sftp_direct import SftpGateway
+        from .dav_open_dialog import DavOpenDialog
+
+        profile = self.sftp_registry.profile
+        gateway = SftpGateway(profile)
+        dialog = DavOpenDialog(
+            gateway,
+            on_open=lambda path, entry: self._on_dav_file_chosen(path, entry, gateway, "sftp"),
+            title="打开远程文件（SFTP）",
+            subtitle=f"sftp://{profile.username}@{profile.host}:{profile.port}/{profile.root}",
+        )
+        self._dav_open_dialog = dialog
+        dialog.present(self)
+
+    def _on_dav_file_chosen(self, remote_path: str, entry, gateway, scheme: str) -> None:
+        from . import dav_direct, formats, fssearch
+
+        identity = gateway.cfg if scheme == "webdav" else gateway.profile
+        cache = dav_direct.cache_path_for(identity, remote_path, scheme=scheme)
+
+        def work():
+            binding = dav_direct.download_remote(
+                gateway, remote_path, cache, scheme=scheme
+            )
+            text, _enc, _bom = fssearch.read_text(cache)
+            return binding, text
+
+        def done(pair, exc):
+            if exc is not None:
+                self.show_status(f"下载远程文件失败：{exc}", 0)
+                return
+            binding, text = pair
+            fmt = formats.fmt_for_path(cache)
+            title = cache.stem or cache.name
+            doc = self.store.create_document(fmt, title=title)
+            saved = replace(doc, content=text, revision=doc.revision + 1)
+            self.store.submit_save(saved, wait=True)
+            self.store.set_source_path(doc.id, str(cache.resolve()))
+            self._disk_baselines[doc.id] = text
+            page = self.add_tab(saved, activate=True)
+            page.set_language_for_path(str(cache))
+            page.set_base_uri(str(cache))
+            self._update_source_tooltip(page)
+            binding.doc_id = doc.id
+            self.remote_registry.register(binding)
+            self.show_status(f"已打开远程文件：{remote_path}（Ctrl+S 写回远端）", 5)
+
+        self._run_bg(work, done)
+
+    def _save_remote_file(self, page, binding, linked: str) -> None:
+        """Ctrl+S：先写本地缓存 + 内部库 + 版本快照，再带版本比对上传远端。"""
+        from . import dav_direct
+        from .sftp_direct import SftpConflictException
+
+        scheme = binding.scheme
+        gateway = self._gateway_for(scheme)
+        if gateway is None:
+            self._write_doc_to_file(page, Path(linked))
+            self.show_status("远程配置缺失，仅保存到本地缓存", 0)
+            return
+        self._write_doc_to_file(page, Path(linked))
+        try:
+            data = Path(linked).read_bytes()
+        except OSError as exc:
+            self.show_status(f"读取本地缓存失败：{exc}", 0)
+            return
+
+        def work():
+            return dav_direct.upload_remote(
+                gateway, binding.remote_path, data, binding.etag
+            )
+
+        def done(new_etag, exc):
+            if exc is None:
+                self.remote_registry.update_etag(page.doc_id, new_etag)
+                self.show_status(f"已保存到 {scheme.upper()}：{binding.remote_path}", 5)
+            elif isinstance(exc, (dav_direct.WebDavConflictException, SftpConflictException)):
+                self._handle_dav_conflict(page, binding, gateway)
+            else:
+                self.show_status(f"远程保存失败（本地缓存已保存）：{exc}", 0)
+
+        self._run_bg(work, done)
+
+    def _handle_dav_conflict(self, page, binding, gateway) -> None:
+        """远端版本变化（WebDAV 412 / SFTP mtime）：拉取远端文本给三选一。"""
+        from . import dav_direct
+
+        def work():
+            data = gateway.get(binding.remote_path)
+            entry = gateway.stat(binding.remote_path)
+            return dav_direct.decode_bytes(data), (entry.etag if entry else None)
+
+        def done(pair, exc):
+            if exc is not None:
+                self.show_status(f"远端冲突且无法读取远端内容：{exc}", 0)
+                return
+            remote_text, remote_etag = pair
+            dialog = Adw.AlertDialog(
+                heading="远端文件已变更",
+                body=(
+                    "本地缓存已保存。远端文件在本次编辑期间被更新，请选择处理方式：\n"
+                    "「对比」查看双栏差异；「覆盖远端」强制写回当前内容；"
+                    "「重载远端」放弃本地改动。"
+                ),
+            )
+            dialog.add_response("cancel", "稍后处理")
+            dialog.add_response("diff", "对比")
+            dialog.add_response("overwrite", "覆盖远端")
+            dialog.add_response("reload", "重载远端")
+            dialog.set_response_appearance("overwrite", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.connect(
+                "response",
+                self._on_dav_conflict_response,
+                page, binding, gateway, remote_text, remote_etag,
+            )
+            self._dav_conflict_dialog = dialog
+            dialog.present(self)
+
+        self._run_bg(work, done)
+
+    def _on_dav_conflict_response(
+        self, _dialog, response, page, binding, gateway, remote_text, remote_etag
+    ) -> None:
+        self._dav_conflict_dialog = None
+        from . import dav_direct
+
+        if response == "diff":
+            from .versions_dialog import VersionDiffWindow
+
+            win = VersionDiffWindow(
+                self,
+                left_text=page.snapshot_text(),
+                right_text=remote_text,
+                left_label="当前编辑",
+                right_label="远端",
+            )
+            win.present()
+            return
+        if response == "cancel":
+            return
+        if response == "reload":
+            self._replace_page_text(page, remote_text)
+            self._save_page(page, wait=True)
+            try:
+                from .store import _atomic_write
+
+                _atomic_write(Path(binding.cache_path), remote_text.encode("utf-8"), mode=0o644)
+            except OSError as exc:
+                self.show_status(f"刷新本地缓存失败：{exc}", 0)
+            self._disk_baselines[page.doc_id] = remote_text
+            self.remote_registry.update_etag(page.doc_id, remote_etag)
+            self.show_status("已重载远端内容", 4)
+            return
+        if response == "overwrite":
+            def work():
+                return dav_direct.upload_remote(
+                    gateway, binding.remote_path,
+                    Path(binding.cache_path).read_bytes(), None,
+                )
+
+            def done(new_etag, exc):
+                if exc is None:
+                    self.remote_registry.update_etag(page.doc_id, new_etag)
+                    self.show_status(f"已强制覆盖远端：{binding.remote_path}", 5)
+                else:
+                    self.show_status(f"覆盖远端失败：{exc}", 0)
+
+            self._run_bg(work, done)
+
     # ================================================================== 本机文件：打开 / 保存 / 拖放
 
     def _build_open_filters(self) -> Gio.ListStore:
@@ -3069,7 +3476,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             return
         linked = self.store.source_path_of(page.doc_id)
         if linked:
-            self._write_doc_to_file(page, Path(linked))
+            remote = self.remote_registry.get(page.doc_id)
+            if remote is not None:
+                self._save_remote_file(page, remote, linked)
+            else:
+                self._write_doc_to_file(page, Path(linked))
         else:
             self.save_active_as()
 
@@ -3401,6 +3812,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         from . import versions as _versions
 
         _versions.remove_doc(doc_id)
+        self.remote_registry.unregister(doc_id)
         self.store.delete_document(doc_id)
         if page is not None and page.tab is not None:
             self.tabview.close_page(page.tab)

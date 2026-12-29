@@ -78,6 +78,9 @@ class SyncDialog(Adw.Dialog):
         left.append(_field("远端根路径（可空）", self.root))
         left.append(_field("用户名", self.user))
         left.append(_field("密码", self.passw))
+        # 支持粘贴完整链接（如 dav://user:pass@host/dav/root）自动拆分四栏
+        self._url_filling = False
+        self.url.connect("changed", self._on_url_changed)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                         hexpand=True, homogeneous=False)
@@ -181,6 +184,23 @@ class SyncDialog(Adw.Dialog):
             return
         self._sync_dir = Path(file.get_path())
         self.dir_lbl.set_label(str(self._sync_dir))
+
+    def _on_url_changed(self, *_args) -> None:
+        if self._url_filling:
+            return
+        from .dav_direct import parse_dav_url
+
+        parsed = parse_dav_url(self.url.get_text())
+        if parsed is None:
+            return
+        self._url_filling = True
+        try:
+            self.url.set_text(parsed.server_url)
+            self.root.set_text(parsed.root)
+            self.user.set_text(parsed.username)
+            self.passw.set_text(parsed.password)
+        finally:
+            self._url_filling = False
 
     def _current_config(self) -> WebDavConfig:
         return WebDavConfig(

@@ -119,9 +119,9 @@ class ContextTest:
 
         extra = self.page.view.get_extra_menu()
         self.out["extra_menu_set"] = extra is not None
-        # 6 项：复制为其它编码、行操作、历史版本（1.18.41 新增，行操作下方）、
-        # 格式化排版、简→繁、繁→简（1.18.27 移除「折叠当前区块」）
-        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 6
+        # 7 项：复制为其它编码、行操作、历史版本（1.18.41 新增，行操作下方）、
+        # 格式化排版、管道外部命令（1.18.44 新增）、简→繁、繁→简
+        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 7
         if extra is not None:
             labels = []
             for i in range(extra.get_n_items()):
@@ -129,6 +129,7 @@ class ContextTest:
                 while it.next():
                     if it.get_name() == "label":
                         labels.append(it.get_value().unpack())
+            self.out["pipe_in_menu"] = "管道外部命令…" in labels
             self.out["versions_after_lineops"] = (
                 "历史版本" in labels
                 and labels.index("历史版本") == labels.index("行操作") + 1

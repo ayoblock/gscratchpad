@@ -86,7 +86,8 @@ class WebDavClient:
         entries = self._parse(body)
         return entries[0] if entries else None
 
-    def list(self, cfg: WebDavConfig, path: str = "") -> list[Entry]:
+    def list(self, cfg: WebDavConfig, path: str = "",
+             *, include_dirs: bool = False) -> list[Entry]:
         self_path = urllib.parse.urlparse(_resolve(cfg, path)).path.rstrip("/")
         try:
             with self._request(cfg, path, "PROPFIND", XML_BODY,
@@ -97,7 +98,8 @@ class WebDavClient:
                 return []
             raise OSError(f"PROPFIND {e.code}") from e
         return [e for e in self._parse(body)
-                if not e.is_dir and urllib.parse.urlparse(e.path).path.rstrip("/") != self_path
+                if (include_dirs or not e.is_dir)
+                and urllib.parse.urlparse(e.path).path.rstrip("/") != self_path
                 and e.name]
 
     def get(self, cfg: WebDavConfig, path: str) -> bytes:
