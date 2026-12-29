@@ -30,6 +30,7 @@ class RemoteBinding:
     etag: str | None = None
     last_modified: int | None = None
     scheme: str = "webdav"  # "webdav" | "sftp"
+    link_id: str = ""       # 1.18.47：关联远程连接列表条目，确保 Ctrl+S 走原连接
 
     def to_dict(self) -> dict:
         return {
@@ -39,6 +40,7 @@ class RemoteBinding:
             "etag": self.etag,
             "last_modified": self.last_modified,
             "scheme": self.scheme,
+            "link_id": self.link_id,
         }
 
     @classmethod
@@ -50,6 +52,7 @@ class RemoteBinding:
             etag=data.get("etag"),
             last_modified=data.get("last_modified"),
             scheme=str(data.get("scheme", "webdav")),
+            link_id=str(data.get("link_id", "")),
         )
 
 

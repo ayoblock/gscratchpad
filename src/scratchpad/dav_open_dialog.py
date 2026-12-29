@@ -170,18 +170,21 @@ class DavOpenDialog(Adw.Dialog):
 
 
 class RemoteConnectDialog(Adw.Dialog):
-    """统一「打开远程文件」连接弹框（1.18.45）：粘贴 dav:// / sftp:// 链接或复用已保存连接。
+    """统一「打开远程文件」连接弹框（1.18.47）：粘贴链接或复用 / 管理已保存连接。
 
     - 粘贴完整链接自动识别协议（dav/davs/http(s) → WebDAV，sftp → SFTP）；
-    - 若已有已保存连接，提供一键快捷入口；
+    - 已保存连接列表支持斜体一键打开、单条清除、全部清除；
+    - 同一主机不同路径各自独立保留，不再按 IP 覆盖；
     - 不手动加关闭按钮：Adw.Dialog 自带 CSD（避免双 X）。
     """
 
-    def __init__(self, *, on_url, on_saved,
-                 webdav_desc: str = "", sftp_desc: str = "") -> None:
+    def __init__(self, *, on_url, on_saved, on_remove, on_clear, links) -> None:
         super().__init__()
         self._on_url = on_url
         self._on_saved = on_saved
+        self._on_remove = on_remove
+        self._on_clear = on_clear
+        self._links = list(links)
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -203,23 +206,16 @@ class RemoteConnectDialog(Adw.Dialog):
         self.entry.connect("activate", self._on_connect)
         body.append(self.entry)
 
-        if webdav_desc or sftp_desc:
-            saved = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            saved.append(Gtk.Label(label="已保存的连接：", xalign=0,
-                                   css_classes=["dim-label", "caption"]))
-            for scheme, desc in (("webdav", webdav_desc), ("sftp", sftp_desc)):
-                if not desc:
-                    continue
-                btn = Gtk.Button(css_classes=["flat"])
-                lbl = Gtk.Label(label=f"{scheme.upper()}：{desc}", xalign=0)
-                attrs = Pango.AttrList()
-                attrs.insert(Pango.attr_style_new(Pango.Style.ITALIC))
-                attrs.insert(Pango.attr_weight_new(Pango.Weight.NORMAL))
-                lbl.set_attributes(attrs)
-                btn.set_child(lbl)
-                btn.connect("clicked", lambda *_s, s=scheme: self._use_saved(s))
-                saved.append(btn)
-            body.append(saved)
+        self.saved_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        body.append(self.saved_box)
+
+        scroller = Gtk.ScrolledWindow(hexpand=True, vexpand=True,
+                                      min_content_height=120, max_content_height=220)
+        self.listbox = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        scroller.set_child(self.listbox)
+        body.append(scroller)
+        self._render_saved()
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
                          halign=Gtk.Align.END)
@@ -233,14 +229,71 @@ class RemoteConnectDialog(Adw.Dialog):
 
         toolbar.set_content(body)
         self.set_child(toolbar)
-        self.set_content_width(560)
-        self.set_content_height(300)
+        self.set_content_width(600)
+        self.set_content_height(420)
         self.entry.grab_focus()
+
+    def set_links(self, links) -> None:
+        """清除连接后立即刷新列表（弹框保持打开）。"""
+        self._links = list(links)
+        self._render_saved()
+
+    @staticmethod
+    def _italic_label(text: str) -> Gtk.Label:
+        lbl = Gtk.Label(label=text, xalign=0,
+                        ellipsize=Pango.EllipsizeMode.END)
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_style_new(Pango.Style.ITALIC))
+        attrs.insert(Pango.attr_weight_new(Pango.Weight.NORMAL))
+        lbl.set_attributes(attrs)
+        return lbl
+
+    def _render_saved(self) -> None:
+        child = self.saved_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.saved_box.remove(child)
+            child = nxt
+        child = self.listbox.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.listbox.remove(child)
+            child = nxt
+        if not self._links:
+            return
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head.append(Gtk.Label(label="已保存的连接：", xalign=0, hexpand=True,
+                              css_classes=["dim-label", "caption"]))
+        clear_all = Gtk.Button(label="全部清除", css_classes=["flat"],
+                               tooltip_text="清除全部已保存的远程连接")
+        clear_all.connect("clicked", self._on_clear_clicked)
+        head.append(clear_all)
+        self.saved_box.append(head)
+        for link in self._links:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6,
+                          margin_start=4, margin_end=4, margin_top=2, margin_bottom=2)
+            open_btn = Gtk.Button(css_classes=["flat"], hexpand=True)
+            open_btn.set_child(self._italic_label(
+                f"{link.scheme.upper()}：{link.display}"
+            ))
+            open_btn.connect("clicked", lambda *_l, k=link: self._use_saved(k))
+            row.append(open_btn)
+            del_btn = Gtk.Button(icon_name="list-remove-symbolic", css_classes=["flat"],
+                                 tooltip_text="清除此连接")
+            del_btn.connect("clicked", lambda *_l, k=link.id: self._on_remove_clicked(k))
+            row.append(del_btn)
+            self.listbox.append(row)
 
     def _on_connect(self, *_args) -> None:
         if self._on_url(self.entry.get_text()):
             self.close()
 
-    def _use_saved(self, scheme: str) -> None:
-        self._on_saved(scheme)
+    def _use_saved(self, link) -> None:
+        self._on_saved(link)
         self.close()
+
+    def _on_remove_clicked(self, link_id: str) -> None:
+        self.set_links(self._on_remove(link_id))
+
+    def _on_clear_clicked(self, *_args) -> None:
+        self.set_links(self._on_clear())

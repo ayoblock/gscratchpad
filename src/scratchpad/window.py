@@ -228,6 +228,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         from .sftp_direct import SftpRegistry
 
         self.sftp_registry = SftpRegistry(self.store)
+        from .remote_links import RemoteLinkStore
+
+        self.remote_links = RemoteLinkStore(self.store)
         self._dav_open_dialog = None
         self._dav_conflict_dialog = None
         self._sftp_config_dialog = None
@@ -3065,11 +3068,15 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def _gateway_for(self, scheme: str):
-        """按绑定协议构造网关；配置缺失返回 None。"""
+    def _gateway_for(self, scheme: str, link_id: str = ""):
+        """按绑定协议与已保存连接构造网关；配置缺失回退单槽位或返回 None。"""
         from . import dav_direct
         from .sftp_direct import SftpGateway
 
+        if link_id:
+            link = self.remote_links.get(link_id)
+            if link is not None:
+                return link.gateway()
         if scheme == "sftp":
             p = self.sftp_registry.profile
             return SftpGateway(p) if p is not None else None
@@ -3077,31 +3084,31 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         return dav_direct.WebDavGateway(cfg) if cfg is not None else None
 
     def open_remote_file(self) -> None:
-        """统一「打开远程文件」入口：粘贴完整链接或复用已保存连接。"""
+        """统一「打开远程文件」入口：粘贴完整链接或复用 / 管理已保存连接。"""
         from .dav_open_dialog import RemoteConnectDialog
 
-        cfg = self.cloud.config
-        sftp = self.sftp_registry.profile
-        webdav_desc = (
-            f"{cfg.username}@{cfg.server_url}{('/' + cfg.root) if cfg.root else ''}"
-            if cfg else ""
-        )
-        sftp_desc = (
-            f"{sftp.username}@{sftp.host}:{sftp.port}/{sftp.root}" if sftp else ""
-        )
         dialog = RemoteConnectDialog(
             on_url=self._on_remote_url,
-            on_saved=self._on_remote_saved,
-            webdav_desc=webdav_desc,
-            sftp_desc=sftp_desc,
+            on_saved=self._open_link_target,
+            on_remove=self._on_remove_link,
+            on_clear=self._on_clear_links,
+            links=self.remote_links.all(),
         )
         self._remote_connect_dialog = dialog
         dialog.present(self)
 
+    def _on_remove_link(self, link_id: str):
+        self.remote_links.remove(link_id)
+        return self.remote_links.all()
+
+    def _on_clear_links(self):
+        self.remote_links.clear()
+        return self.remote_links.all()
+
     def _on_remote_url(self, raw: str) -> bool:
-        """解析粘贴的完整链接（http(s):// / dav(s):// / sftp://），保存并直接打开目标。"""
+        """解析粘贴的完整链接（http(s):// / dav(s):// / sftp://），登记并按目标打开。"""
         from . import dav_direct
-        from .sftp_direct import SftpGateway, parse_sftp_url
+        from .sftp_direct import parse_sftp_url
 
         text = (raw or "").strip()
         if text.lower().startswith("sftp://"):
@@ -3109,10 +3116,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             if profile is None or not profile.host:
                 self.show_status("SFTP 链接格式不正确，应为 sftp://user:pass@host:port/path", 5)
                 return False
-            self.sftp_registry.save(profile)
-            gateway = SftpGateway(profile)
-            scheme = "sftp"
-            root = profile.root.strip("/")
+            link = self.remote_links.add(
+                "sftp", text, host=profile.host, port=profile.port,
+                root=profile.root, username=profile.username,
+                password=profile.password,
+            )
         else:
             cfg = dav_direct.parse_dav_url(text)
             if cfg is None:
@@ -3120,12 +3128,19 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     "链接格式不正确，请粘贴完整 http(s)://、dav(s):// 或 sftp:// 链接", 5
                 )
                 return False
-            self.cloud.save_config(cfg, self.cloud.local_dir, self.cloud.policy)
-            gateway = dav_direct.WebDavGateway(cfg)
-            scheme = "webdav"
-            root = cfg.root.strip("/")
+            link = self.remote_links.add(
+                "webdav", text, server_url=cfg.server_url, root=cfg.root,
+                username=cfg.username, password=cfg.password,
+            )
+        self._open_link_target(link)
+        return True
 
-        # 链接路径已落在 cfg.root / profile.root 中，网关相对路径用 "" 即可直达目标
+    def _open_link_target(self, link) -> None:
+        """直接打开已保存连接指向的目标：文件立即下载，目录直达该层浏览。"""
+        gateway = link.gateway()
+        scheme = link.scheme
+        root = link.root.strip("/")
+
         def work():
             return gateway.stat("")
 
@@ -3134,28 +3149,21 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 self.show_status(f"连接远程地址失败：{exc}", 0)
                 return
             if entry is not None and not entry.is_dir:
-                # 链接直接指向文件 → 立即下载并建立关联文档
                 self._on_dav_file_chosen(
-                    "", entry, gateway, scheme, display_name=Path(root).name
+                    "", entry, gateway, scheme,
+                    display_name=Path(root).name, link_id=link.id,
                 )
             else:
-                # 目录（或根路径）→ 直接定位到该层浏览
-                self._open_remote_browser(gateway, scheme)
+                self._open_remote_browser(gateway, scheme, link_id=link.id)
 
         self._run_bg(work, done)
-        return True
-
-    def _on_remote_saved(self, scheme: str) -> None:
-        if scheme == "sftp":
-            self._open_sftp_browser()
-        else:
-            self._open_webdav_browser()
 
     def open_dav_file(self) -> None:
         """兼容旧动作 win.dav-open：直接打开已配置的 WebDAV 浏览框。"""
         self._open_webdav_browser()
 
-    def _open_remote_browser(self, gateway, scheme: str, initial_dir: str = "") -> None:
+    def _open_remote_browser(self, gateway, scheme: str, initial_dir: str = "",
+                             link_id: str = "") -> None:
         """按统一网关打开远程浏览弹框（WebDAV / SFTP 共用）。"""
         from .dav_open_dialog import DavOpenDialog
 
@@ -3169,7 +3177,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             subtitle = cfg.server_url
         dialog = DavOpenDialog(
             gateway,
-            on_open=lambda path, entry: self._on_dav_file_chosen(path, entry, gateway, scheme),
+            on_open=lambda path, entry: self._on_dav_file_chosen(
+                path, entry, gateway, scheme, link_id=link_id
+            ),
             title=title,
             subtitle=subtitle,
             initial_dir=initial_dir,
@@ -3233,7 +3243,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._open_remote_browser(SftpGateway(profile), "sftp")
 
     def _on_dav_file_chosen(self, remote_path: str, entry, gateway, scheme: str,
-                            display_name: str = "") -> None:
+                            display_name: str = "", link_id: str = "") -> None:
         from . import dav_direct, formats, fssearch
 
         identity = gateway.cfg if scheme == "webdav" else gateway.profile
@@ -3265,6 +3275,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             page.set_base_uri(str(cache))
             self._update_source_tooltip(page)
             binding.doc_id = doc.id
+            binding.link_id = link_id
             self.remote_registry.register(binding)
             self.show_status(f"已打开远程文件：{remote_path}（Ctrl+S 写回远端）", 5)
 
@@ -3276,7 +3287,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         from .sftp_direct import SftpConflictException
 
         scheme = binding.scheme
-        gateway = self._gateway_for(scheme)
+        gateway = self._gateway_for(scheme, binding.link_id)
         if gateway is None:
             self._write_doc_to_file(page, Path(linked))
             self.show_status("远程配置缺失，仅保存到本地缓存", 0)

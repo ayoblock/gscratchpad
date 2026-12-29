@@ -162,12 +162,14 @@ class RemoteOpenGuiTest:
             w._current_page() is not None
             and _text(w._current_page()).startswith("# link file")
         )
+        links = w.remote_links.all()
         self.out["http_config_saved"] = (
-            w.cloud.config is not None
-            and w.cloud.config.server_url == f"{URL}/dav"
-            and w.cloud.config.root == "root/a.md"
+            len(links) == 1
+            and links[0].scheme == "webdav"
+            and links[0].server_url == f"{URL}/dav"
+            and links[0].root == "root/a.md"
         )
-        # 再打开统一入口，粘贴目录链接
+        # 再打开统一入口，粘贴同 IP 不同路径的目录链接
         w.activate_action("win.remote-open", None)
         GLib.timeout_add(300, self.s3_dir_url)
         return False
@@ -212,22 +214,24 @@ class RemoteOpenGuiTest:
     def s4_dir_browser(self) -> bool:
         w = self.app.window
         dlg = w._dav_open_dialog
-        self.out["http_dir_config_root"] = (
-            w.cloud.config is not None and w.cloud.config.root == "root"
+        links = w.remote_links.all()
+        self.out["same_ip_kept"] = (
+            {link.root for link in links if link.scheme == "webdav"}
+            == {"root/a.md", "root"}
         )
         self.out["http_dir_lists_file"] = "a.md" in self._list_names(dlg)
         if dlg is not None:
             dlg.close()
         # SFTP 链接直达（注入假客户端，不触真实网络）
         SftpGateway._client = lambda self: _FakeSftp()
-        self.app.window.activate_action("win.remote-open", None)
+        w.activate_action("win.remote-open", None)
         GLib.timeout_add(300, self.s5_sftp_url)
         return False
 
     def s5_sftp_url(self) -> bool:
         self._connect_url("sftp://cng:0000@10.42.239.35:22/Downloads")
         self._wait(
-            lambda: self.app.window.sftp_registry.profile is not None
+            lambda: any(link.scheme == "sftp" for link in self.app.window.remote_links.all())
             and self.app.window._dav_open_dialog is not None,
             self.s6_sftp_verified,
         )
@@ -235,11 +239,55 @@ class RemoteOpenGuiTest:
 
     def s6_sftp_verified(self) -> bool:
         w = self.app.window
-        p = w.sftp_registry.profile
+        links = w.remote_links.all()
+        sftp = next((link for link in links if link.scheme == "sftp"), None)
         self.out["sftp_url_config_saved"] = (
-            p is not None and p.host == "10.42.239.35" and p.root == "Downloads"
+            sftp is not None and sftp.host == "10.42.239.35" and sftp.root == "Downloads"
         )
         self.out["sftp_dir_browser_opened"] = w._dav_open_dialog is not None
+        self.out["three_links_saved"] = len(links) == 3
+        if w._dav_open_dialog is not None:
+            w._dav_open_dialog.close()
+        # 打开统一入口，测单条清除 + 全部清除
+        w.activate_action("win.remote-open", None)
+        GLib.timeout_add(300, self.s7_single_remove)
+        return False
+
+    def _saved_rows(self, dlg) -> list:
+        if dlg is None:
+            return []
+        rows = []
+        ch = dlg.listbox.get_first_child()
+        while ch is not None:
+            rows.append(ch)
+            ch = ch.get_next_sibling()
+        return rows
+
+    def s7_single_remove(self) -> bool:
+        dlg = self.app.window._remote_connect_dialog
+        rows = self._saved_rows(dlg)
+        self.out["connect_dialog_lists_three"] = len(rows) == 3
+        if rows:
+            del_btn = _find(rows[0], Gtk.Button,
+                            lambda b: b.get_icon_name() == "list-remove-symbolic")
+            if del_btn is not None:
+                del_btn.emit("clicked")
+        self.out["single_remove_ok"] = len(self.app.window.remote_links.all()) == 2
+        self.out["single_remove_refreshed_ui"] = len(self._saved_rows(dlg)) == 2
+        clear_btn = _find(dlg, Gtk.Button, lambda b: b.get_label() == "全部清除")
+        if clear_btn is not None:
+            clear_btn.emit("clicked")
+        self.s8_clear_all()
+        return False
+
+    def s8_clear_all(self) -> bool:
+        w = self.app.window
+        dlg = w._remote_connect_dialog
+        self.out["clear_all_ok"] = len(w.remote_links.all()) == 0
+        self.out["clear_all_refreshed_ui"] = (
+            _find(dlg, Gtk.Button, lambda b: b.get_label() == "全部清除") is None
+            and len(self._saved_rows(dlg)) == 0
+        )
         self.finish()
         return False
 
