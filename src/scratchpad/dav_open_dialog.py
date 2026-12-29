@@ -210,7 +210,13 @@ class RemoteConnectDialog(Adw.Dialog):
             for scheme, desc in (("webdav", webdav_desc), ("sftp", sftp_desc)):
                 if not desc:
                     continue
-                btn = Gtk.Button(label=f"{scheme.upper()}：{desc}", css_classes=["flat"])
+                btn = Gtk.Button(css_classes=["flat"])
+                lbl = Gtk.Label(label=f"{scheme.upper()}：{desc}", xalign=0)
+                attrs = Pango.AttrList()
+                attrs.insert(Pango.attr_style_new(Pango.Style.ITALIC))
+                attrs.insert(Pango.attr_weight_new(Pango.Weight.NORMAL))
+                lbl.set_attributes(attrs)
+                btn.set_child(lbl)
                 btn.connect("clicked", lambda *_s, s=scheme: self._use_saved(s))
                 saved.append(btn)
             body.append(saved)

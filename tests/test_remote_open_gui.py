@@ -185,7 +185,23 @@ class RemoteOpenGuiTest:
             ch = ch.get_next_sibling()
         return names
 
+    @staticmethod
+    def _saved_link_style(dlg) -> str:
+        if dlg is None:
+            return ""
+        btn = _find(dlg, Gtk.Button, lambda b: (
+            isinstance(b.get_child(), Gtk.Label)
+            and b.get_child().get_attributes() is not None
+        ))
+        if btn is None:
+            return ""
+        return btn.get_child().get_attributes().to_string()
+
     def s3_dir_url(self) -> bool:
+        style = self._saved_link_style(self.app.window._remote_connect_dialog)
+        self.out["saved_link_italic_not_bold"] = (
+            "style italic" in style and "weight normal" in style
+        )
         self._connect_url(f"{URL}/dav/root")
         self._wait(
             lambda: "a.md" in self._list_names(self.app.window._dav_open_dialog),
