@@ -5,7 +5,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-$PROJECT_ROOT/dist}"
 APP_ID="io.github.gscratchpad.Gscratchpad"
-VERSION="1.18.44"
+VERSION="1.18.45"
 PKG="gscratchpad"
 # staging 必须建在本机 ext4（/tmp）：dist/ 常位于 NTFS/fuseblk，chmod 是
 # no-op，dpkg-deb 会因 DEBIAN 目录权限非 0755 拒绝打包。仅成品 deb 落 dist。

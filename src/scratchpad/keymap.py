@@ -48,7 +48,7 @@ LABELS: dict[str, str] = {
     "win.find": "查找",
     "win.replace": "查找与替换",
     "win.goto-line": "跳转到行（Ctrl+J）",
-    "win.goto-anything": "快速跳转 Goto Anything（Ctrl+P，笔记库与项目目录模糊搜索）",
+    "win.goto-anything": "快速跳转（Ctrl+P，笔记库与项目目录模糊搜索）",
     "win.pipe": "管道外部命令",
     "win.undo": "撤销",
     "win.redo": "重做",

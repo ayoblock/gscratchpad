@@ -231,6 +231,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._dav_open_dialog = None
         self._dav_conflict_dialog = None
         self._sftp_config_dialog = None
+        self._remote_connect_dialog = None  # 统一「打开远程文件」连接弹框（防 GC）
 
         style = Adw.StyleManager.get_default()
         style.connect("notify::dark", self._on_theme_changed)
@@ -446,6 +447,15 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         header_start = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         header_start.append(self.sidebar_button)
         header_start.append(self.mode_box)
+        # 打开远程文件：紧贴新建标签左侧（统一 WebDAV / SFTP 入口）
+        self.remote_open_button = Gtk.Button(
+            icon_name="folder-remote-symbolic",
+            tooltip_text="打开远程文件（WebDAV / SFTP）",
+        )
+        self.remote_open_button.connect(
+            "clicked", lambda *_: self.activate_action("win.remote-open", None)
+        )
+        header_start.append(self.remote_open_button)
         # 新建标签：紧贴三态模式按钮右侧，鼠标可达（键盘 Ctrl+N 仍有效）
         self.new_tab_button = Gtk.Button(
             icon_name="tab-new-symbolic", tooltip_text="新建标签（Ctrl+N）"
@@ -770,8 +780,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 [
                     Command("新建标签", "win.new-tab", keywords="new tab 新建 笔记"),
                     Command("打开本机文件…", "win.open-file", keywords="open 打开 文件"),
-                    Command("打开远程文件（WebDAV）…", "win.dav-open", keywords="webdav remote 远程 打开"),
-                    Command("打开 SFTP 文件…", "win.sftp-open", keywords="sftp ssh remote 远程 打开"),
+                    Command("打开远程文件", "win.remote-open", keywords="webdav sftp ssh remote 远程 打开"),
                     Command("保存到本机文件", "win.save-file", keywords="save 保存 写入"),
                     Command("重命名标签", "win.rename-tab", keywords="rename 改名"),
                     Command("插入图片…", "win.insert-image", keywords="image 图片 插图"),
@@ -786,7 +795,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("查找…", "win.find", keywords="find search 搜索 查找"),
                     Command("查找与替换…", "win.replace", keywords="replace 替换"),
                     Command("跳转到行…", "win.goto-line", keywords="goto line 行号 跳转"),
-                    Command("快速跳转（Goto Anything）…", "win.goto-anything", keywords="goto anything fuzzy 模糊 快速 搜索 文件 符号"),
+                    Command("快速跳转…", "win.goto-anything", keywords="goto anything fuzzy 模糊 快速 搜索 文件 符号"),
                     Command("关闭标签", "win.close-tab", keywords="close 关闭"),
                     Command("永久删除当前文档…", "win.delete-doc", keywords="delete 删除"),
                 ],
@@ -1162,6 +1171,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
         add("new-tab", lambda *_: self.new_tab())
         add("open-file", lambda *_: self.open_file())
+        add("remote-open", lambda *_: self.open_remote_file())
         add("dav-open", lambda *_: self.open_dav_file())
         add("sftp-open", lambda *_: self.open_sftp_file())
         add("save-file", lambda *_: self.save_active_to_file())
@@ -3066,24 +3076,118 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         cfg = self.cloud.config
         return dav_direct.WebDavGateway(cfg) if cfg is not None else None
 
-    def open_dav_file(self) -> None:
-        """打开远程文件（WebDAV）：复用已配置的云同步凭据。"""
+    def open_remote_file(self) -> None:
+        """统一「打开远程文件」入口：粘贴完整链接或复用已保存连接。"""
+        from .dav_open_dialog import RemoteConnectDialog
+
         cfg = self.cloud.config
-        if cfg is None:
-            self.show_status("尚未配置 WebDAV，请先在「云同步设置…」中填写服务器与凭据", 6)
-            return
+        sftp = self.sftp_registry.profile
+        webdav_desc = (
+            f"{cfg.username}@{cfg.server_url}{('/' + cfg.root) if cfg.root else ''}"
+            if cfg else ""
+        )
+        sftp_desc = (
+            f"{sftp.username}@{sftp.host}:{sftp.port}/{sftp.root}" if sftp else ""
+        )
+        dialog = RemoteConnectDialog(
+            on_url=self._on_remote_url,
+            on_saved=self._on_remote_saved,
+            webdav_desc=webdav_desc,
+            sftp_desc=sftp_desc,
+        )
+        self._remote_connect_dialog = dialog
+        dialog.present(self)
+
+    def _on_remote_url(self, raw: str) -> bool:
+        """解析粘贴的完整链接（http(s):// / dav(s):// / sftp://），保存并直接打开目标。"""
         from . import dav_direct
+        from .sftp_direct import SftpGateway, parse_sftp_url
+
+        text = (raw or "").strip()
+        if text.lower().startswith("sftp://"):
+            profile = parse_sftp_url(text)
+            if profile is None or not profile.host:
+                self.show_status("SFTP 链接格式不正确，应为 sftp://user:pass@host:port/path", 5)
+                return False
+            self.sftp_registry.save(profile)
+            gateway = SftpGateway(profile)
+            scheme = "sftp"
+            root = profile.root.strip("/")
+        else:
+            cfg = dav_direct.parse_dav_url(text)
+            if cfg is None:
+                self.show_status(
+                    "链接格式不正确，请粘贴完整 http(s)://、dav(s):// 或 sftp:// 链接", 5
+                )
+                return False
+            self.cloud.save_config(cfg, self.cloud.local_dir, self.cloud.policy)
+            gateway = dav_direct.WebDavGateway(cfg)
+            scheme = "webdav"
+            root = cfg.root.strip("/")
+
+        # 链接路径已落在 cfg.root / profile.root 中，网关相对路径用 "" 即可直达目标
+        def work():
+            return gateway.stat("")
+
+        def done(entry, exc):
+            if exc is not None:
+                self.show_status(f"连接远程地址失败：{exc}", 0)
+                return
+            if entry is not None and not entry.is_dir:
+                # 链接直接指向文件 → 立即下载并建立关联文档
+                self._on_dav_file_chosen(
+                    "", entry, gateway, scheme, display_name=Path(root).name
+                )
+            else:
+                # 目录（或根路径）→ 直接定位到该层浏览
+                self._open_remote_browser(gateway, scheme)
+
+        self._run_bg(work, done)
+        return True
+
+    def _on_remote_saved(self, scheme: str) -> None:
+        if scheme == "sftp":
+            self._open_sftp_browser()
+        else:
+            self._open_webdav_browser()
+
+    def open_dav_file(self) -> None:
+        """兼容旧动作 win.dav-open：直接打开已配置的 WebDAV 浏览框。"""
+        self._open_webdav_browser()
+
+    def _open_remote_browser(self, gateway, scheme: str, initial_dir: str = "") -> None:
+        """按统一网关打开远程浏览弹框（WebDAV / SFTP 共用）。"""
         from .dav_open_dialog import DavOpenDialog
 
-        gateway = dav_direct.WebDavGateway(cfg)
+        if scheme == "sftp":
+            p = gateway.profile
+            title = "打开远程文件（SFTP）"
+            subtitle = f"sftp://{p.username}@{p.host}:{p.port}/{p.root}"
+        else:
+            cfg = gateway.cfg
+            title = "打开远程文件（WebDAV）"
+            subtitle = cfg.server_url
         dialog = DavOpenDialog(
             gateway,
-            on_open=lambda path, entry: self._on_dav_file_chosen(path, entry, gateway, "webdav"),
-            title="打开远程文件（WebDAV）",
-            subtitle=cfg.server_url,
+            on_open=lambda path, entry: self._on_dav_file_chosen(path, entry, gateway, scheme),
+            title=title,
+            subtitle=subtitle,
+            initial_dir=initial_dir,
         )
         self._dav_open_dialog = dialog
         dialog.present(self)
+
+    def _open_webdav_browser(self, initial_dir: str = "") -> None:
+        """打开 WebDAV 浏览弹框；未配置时回退统一连接弹框。"""
+        cfg = self.cloud.config
+        if cfg is None:
+            self.open_remote_file()
+            return
+        from . import dav_direct
+
+        self._open_remote_browser(
+            dav_direct.WebDavGateway(cfg), "webdav", initial_dir=initial_dir
+        )
 
     def open_sftp_file(self) -> None:
         """打开远程文件（SFTP）：无配置时先粘贴 sftp:// 完整链接。"""
@@ -3124,24 +3228,18 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
     def _open_sftp_browser(self) -> None:
         from .sftp_direct import SftpGateway
-        from .dav_open_dialog import DavOpenDialog
 
         profile = self.sftp_registry.profile
-        gateway = SftpGateway(profile)
-        dialog = DavOpenDialog(
-            gateway,
-            on_open=lambda path, entry: self._on_dav_file_chosen(path, entry, gateway, "sftp"),
-            title="打开远程文件（SFTP）",
-            subtitle=f"sftp://{profile.username}@{profile.host}:{profile.port}/{profile.root}",
-        )
-        self._dav_open_dialog = dialog
-        dialog.present(self)
+        self._open_remote_browser(SftpGateway(profile), "sftp")
 
-    def _on_dav_file_chosen(self, remote_path: str, entry, gateway, scheme: str) -> None:
+    def _on_dav_file_chosen(self, remote_path: str, entry, gateway, scheme: str,
+                            display_name: str = "") -> None:
         from . import dav_direct, formats, fssearch
 
         identity = gateway.cfg if scheme == "webdav" else gateway.profile
-        cache = dav_direct.cache_path_for(identity, remote_path, scheme=scheme)
+        cache = dav_direct.cache_path_for(
+            identity, display_name or remote_path, scheme=scheme
+        )
 
         def work():
             binding = dav_direct.download_remote(

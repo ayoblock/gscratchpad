@@ -88,17 +88,17 @@ class WebDavGateway:
 
 
 def parse_dav_url(raw: str) -> WebDavConfig | None:
-    """解析完整 WebDAV 链接（dav:// / davs:// / http(s)://）为分项配置。
+    """解析完整 WebDAV / HTTP(S) 链接（dav:// / davs:// / http:// / https://）为分项配置。
 
     形如 ``dav://admin:123456@10.42.239.39:5244/dav/backups/backups/zibsolk``：
     - scheme dav→http、davs→https；
-    - 账号密码取自 userinfo（URL 解码）；
+    - 账号密码取自 userinfo（URL 解码，允许无凭据的公开链接）；
     - 路径首段作为服务器地址末段（如 /dav，AList 入口），其余作为远端根路径。
 
-    非完整链接（无 scheme 或无 userinfo）返回 None，交由设置弹框原样填写。
+    非 http(s)/dav(s) 链接（如 sftp://、ftp://）或无主机名返回 None。
     """
     text = (raw or "").strip()
-    if "://" not in text or "@" not in text.split("/", 3)[2]:
+    if "://" not in text:
         return None
     try:
         u = urllib.parse.urlparse(text)

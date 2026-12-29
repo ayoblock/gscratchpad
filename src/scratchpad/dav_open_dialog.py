@@ -20,11 +20,11 @@ from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 class DavOpenDialog(Adw.Dialog):
     def __init__(self, gateway, *, on_open, title: str = "打开远程文件",
-                 subtitle: str = "") -> None:
+                 subtitle: str = "", initial_dir: str = "") -> None:
         super().__init__()
         self._gateway = gateway
         self._on_open = on_open
-        self._dir = ""
+        self._dir = (initial_dir or "").strip("/")
         self._entries: list = []
         self._selected = None
 
@@ -166,4 +166,75 @@ class DavOpenDialog(Adw.Dialog):
             return
         remote = self._join(entry.name or "")
         self._on_open(remote, entry)
+        self.close()
+
+
+class RemoteConnectDialog(Adw.Dialog):
+    """统一「打开远程文件」连接弹框（1.18.45）：粘贴 dav:// / sftp:// 链接或复用已保存连接。
+
+    - 粘贴完整链接自动识别协议（dav/davs/http(s) → WebDAV，sftp → SFTP）；
+    - 若已有已保存连接，提供一键快捷入口；
+    - 不手动加关闭按钮：Adw.Dialog 自带 CSD（避免双 X）。
+    """
+
+    def __init__(self, *, on_url, on_saved,
+                 webdav_desc: str = "", sftp_desc: str = "") -> None:
+        super().__init__()
+        self._on_url = on_url
+        self._on_saved = on_saved
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(
+            Adw.WindowTitle(title="打开远程文件", subtitle="WebDAV / SFTP")
+        )
+        toolbar.add_top_bar(header)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                       margin_start=16, margin_end=16, margin_top=14, margin_bottom=14)
+        body.append(Gtk.Label(
+            label="粘贴完整 http(s)://、dav(s):// 或 sftp:// 链接直接打开，也可选用已保存的连接。",
+            xalign=0, wrap=True,
+        ))
+        self.entry = Gtk.Entry(
+            placeholder_text="http(s)://… / dav(s)://… / sftp://user:pass@host:22/path",
+            activates_default=True, hexpand=True,
+        )
+        self.entry.connect("activate", self._on_connect)
+        body.append(self.entry)
+
+        if webdav_desc or sftp_desc:
+            saved = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            saved.append(Gtk.Label(label="已保存的连接：", xalign=0,
+                                   css_classes=["dim-label", "caption"]))
+            for scheme, desc in (("webdav", webdav_desc), ("sftp", sftp_desc)):
+                if not desc:
+                    continue
+                btn = Gtk.Button(label=f"{scheme.upper()}：{desc}", css_classes=["flat"])
+                btn.connect("clicked", lambda *_s, s=scheme: self._use_saved(s))
+                saved.append(btn)
+            body.append(saved)
+
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
+                         halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="取消")
+        cancel.connect("clicked", lambda *_: self.close())
+        connect = Gtk.Button(label="连接", css_classes=["suggested-action"])
+        connect.connect("clicked", self._on_connect)
+        footer.append(cancel)
+        footer.append(connect)
+        body.append(footer)
+
+        toolbar.set_content(body)
+        self.set_child(toolbar)
+        self.set_content_width(560)
+        self.set_content_height(300)
+        self.entry.grab_focus()
+
+    def _on_connect(self, *_args) -> None:
+        if self._on_url(self.entry.get_text()):
+            self.close()
+
+    def _use_saved(self, scheme: str) -> None:
+        self._on_saved(scheme)
         self.close()

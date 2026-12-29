@@ -170,10 +170,21 @@ class TestDavDirect(unittest.TestCase):
         self.assertEqual(cfg.username, "u@x")
         self.assertEqual(cfg.password, "p:1")
 
-    def test_parse_dav_url_普通地址返回_none(self):
-        self.assertIsNone(dav_direct.parse_dav_url("https://dav.example.com/dav"))
+    def test_parse_dav_url_无凭据_http直达(self):
+        cfg = dav_direct.parse_dav_url("https://dav.example.com/dav")
+        self.assertIsNotNone(cfg)
+        self.assertEqual(cfg.server_url, "https://dav.example.com/dav")
+        self.assertEqual(cfg.root, "")
+        self.assertEqual(cfg.username, "")
+        cfg2 = dav_direct.parse_dav_url("dav://host/dav/notes")
+        self.assertEqual(cfg2.server_url, "http://host/dav")
+        self.assertEqual(cfg2.root, "notes")
+
+    def test_parse_dav_url_非法地址返回_none(self):
         self.assertIsNone(dav_direct.parse_dav_url(""))
-        self.assertIsNone(dav_direct.parse_dav_url(" dav://host/dav"))  # 无凭据
+        self.assertIsNone(dav_direct.parse_dav_url("sftp://u:p@host/path"))
+        self.assertIsNone(dav_direct.parse_dav_url("ftp://host/dav"))
+        self.assertIsNone(dav_direct.parse_dav_url("dav://"))
 
     def test_download_and_upload(self):
         self.stub.files["/root/a.md"] = b"# hello\n"
