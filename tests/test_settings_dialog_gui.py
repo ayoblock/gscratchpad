@@ -91,8 +91,9 @@ class SettingsDialogTest:
                 walk(ch)
                 ch = ch.get_next_sibling()
         walk(dlg)
-        self.out["switch_rows"] = sw == 10
-        self.out["combo_rows"] = ac == 3
+        # 1.18.50：新增「默认打开模式」ComboRow（3 → 4）；Toggle 实为 11 项
+        self.out["switch_rows"] = sw == 11
+        self.out["combo_rows"] = ac == 4
         self.out["links"] = [ln.title for ln in w._settings_links()]
         self.out["focus_setting"] = dlg.focus_setting("word_wrap")
         GLib.timeout_add(600, self.s1_interact)

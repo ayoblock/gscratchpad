@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -19,6 +20,8 @@ gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
+from . import annotations as ann_mod  # noqa: E402
+from .annotations_dialog import AnnotationsDialog  # noqa: E402
 from . import assets, doc_encoding, formats, keymap, lineops, mdicons, paths, snippets  # noqa: E402
 from .dav_config import SyncManager  # noqa: E402
 from .dav_dialog import SyncDialog  # noqa: E402
@@ -175,7 +178,12 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.store = store
         self.set_title(paths.APP_NAME)
         self.set_default_size(1000, 700)
-        self.mode = MODE_SOURCE
+        # 全局默认打开模式（1.18.50）：新建 / 打开文档时的初始视图，跨重启持久化，
+        # 改动即对所有已打开标签与后续新文档生效（全局优先于每文档旧记忆）。
+        self._default_open_mode = self.store.get_meta("default_open_mode", MODE_SOURCE) or MODE_SOURCE
+        if self._default_open_mode not in (MODE_SOURCE, MODE_SPLIT, MODE_PREVIEW):
+            self._default_open_mode = MODE_SOURCE
+        self.mode = self._default_open_mode
         # 写作模式：'off' 或 '50' / '75' / '85'（启动时从 meta 恢复）
         self._writing_mode = "off"
         self._writing_action: Gio.SimpleAction | None = None
@@ -218,6 +226,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._goto_dialog = None  # Goto Anything 弹框（防 GC）
         self._goto_line_dialog = None  # 跳转到行弹框（防 GC）
         self._settings_dialog = None  # 独立设置弹框（防 GC）
+        self._annotations_dialog = None  # 批注弹框（防 GC）
         self.snippets: list[snippets.Snippet] = []
         self._snippet_actions: list[str] = []
         self._snippets_dialog = None
@@ -383,12 +392,12 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 if texture is not None:
                     image.set_from_paintable(texture)
                 btn = Gtk.ToggleButton(
-                    child=image, tooltip_text=tooltip, active=(mode == MODE_SOURCE)
+                    child=image, tooltip_text=tooltip, active=(mode == self._default_open_mode)
                 )
                 self._mode_icons[mode] = image
             else:
                 btn = Gtk.ToggleButton(
-                    icon_name=icon, tooltip_text=tooltip, active=(mode == MODE_SOURCE)
+                    icon_name=icon, tooltip_text=tooltip, active=(mode == self._default_open_mode)
                 )
             btn.set_css_classes(["md-header-btn"])
             btn.connect("toggled", self._on_mode_toggled, mode)
@@ -828,6 +837,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("查找与替换…", "win.replace", keywords="replace 替换"),
                     Command("跳转到行…", "win.goto-line", keywords="goto line 行号 跳转"),
                     Command("快速跳转…", "win.goto-anything", keywords="goto anything fuzzy 模糊 快速 搜索 文件 符号"),
+                    Command("注释 / 取消注释", "win.comment-toggle", keywords="comment uncomment 注释 取消注释 代码 # //"),
+                    Command("添加批注…", "win.annotation-add", keywords="annotation comment note 批注 备注 评论 审阅"),
+                    Command("查看批注…", "win.annotations", keywords="annotations notes 批注 备注 评论 审阅 列表"),
                     Command("关闭标签", "win.close-tab", keywords="close 关闭"),
                     Command("永久删除当前文档…", "win.delete-doc", keywords="delete 删除"),
                 ],
@@ -874,6 +886,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("版本历史…", "win.versions", keywords="version history 版本 历史 快照 恢复 restore"),
                     Command("格式化排版", "win.format-doc", keywords="format 格式化 排版"),
                     Command("管道外部命令…", "win.pipe", keywords="pipe filter 管道 外部命令 sort awk"),
+                    Command("十六进制打开本机文件…", "win.hex-open", keywords="hex binary 十六进制 二进制 字节 编辑"),
                     Command("简体 → 繁体", "win.convert-s2t", keywords="convert 简繁 繁体"),
                     Command("繁体 → 简体", "win.convert-t2s", keywords="convert 简繁 简体"),
                     Command("在目录中搜索…", "win.fs-search", keywords="search 目录 搜索 files"),
@@ -947,6 +960,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                             keywords="wrap 换行 折行 自动换行"),
                     Command("主题：跟随系统 / 日间 / 夜间", "win.settings-focus", "color_scheme",
                             keywords="theme 主题 日间 夜间 深色 暗色"),
+                    Command("默认打开模式：源码 / 分屏 / 预览", "win.settings-focus", "default_open_mode",
+                            keywords="default mode 默认 打开 模式 源码 分屏 预览 source split preview"),
                     Command("高亮光标行", "win.settings-focus", "highlight_current_line",
                             keywords="highlight 当前行 高亮 光标 行"),
                     Command("全屏模式", "win.settings-focus", "fullscreen",
@@ -1108,6 +1123,12 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                         lambda: getattr(self, "_color_scheme", "default"),
                         self._apply_color_scheme,
                     ),
+                    ChoiceSetting(
+                        "default_open_mode", "默认打开模式", "新建 / 打开文档时的初始视图，全局生效",
+                        ((MODE_SOURCE, "源码"), (MODE_SPLIT, "分屏"), (MODE_PREVIEW, "预览")),
+                        lambda: self._default_open_mode,
+                        self.set_default_open_mode,
+                    ),
                     ToggleSetting(
                         "highlight_current_line", "高亮光标行", "突出显示当前编辑行",
                         lambda: self._highlight_action.get_state().get_boolean(),
@@ -1267,6 +1288,10 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("reopen-doc", self._on_reopen_doc, GLib.VariantType.new("s"))
         add("set-format", self._on_set_format, GLib.VariantType.new("s"))
         add("format-doc", lambda *_: self.format_current_doc())
+        add("comment-toggle", lambda *_: self.toggle_comment())
+        add("annotations", lambda *_: self.open_annotations())
+        add("annotation-add", lambda *_: self.open_annotations(add_focus=True))
+        add("hex-open", lambda *_: self.open_hex_editor())
         add("pipe", lambda *_: self.open_pipe_dialog())
         add("convert-s2t", lambda *_: self.convert_current_doc("s2t"))
         add("convert-t2s", lambda *_: self.convert_current_doc("t2s"))
@@ -1300,7 +1325,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         )
 
         mode_action = Gio.SimpleAction.new_stateful(
-            "view-mode", GLib.VariantType.new("s"), GLib.Variant.new_string(MODE_SOURCE)
+            "view-mode", GLib.VariantType.new("s"),
+            GLib.Variant.new_string(self._default_open_mode),
         )
 
         def on_mode(action, value):
@@ -1958,8 +1984,12 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         return f"mode:{doc_id}"
 
     def _doc_mode_of(self, doc_id: str) -> str:
-        saved = self.store.get_meta(self._mode_key(doc_id), self.mode)
-        return saved if saved in (MODE_SOURCE, MODE_SPLIT, MODE_PREVIEW) else self.mode
+        """打开/恢复文档时的初始视图：1.18.50 起一律取全局默认打开模式。
+
+        旧版按 `mode:<doc_id>` 逐文档记忆，与「默认打开模式全局生效」冲突，
+        故不再读取逐文档记忆（保留 _mode_key/_save_doc_mode 以兼容既有 meta）。
+        """
+        return self._default_open_mode
 
     def _save_doc_mode(self, page: EditorPage | None) -> None:
         if page is None or not page.doc_id:
@@ -2126,6 +2156,34 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
     def toggle_source_preview(self) -> None:
         self.set_mode(MODE_PREVIEW if self.mode != MODE_PREVIEW else MODE_SOURCE)
+
+    def set_default_open_mode(self, mode: str) -> None:
+        """设置全局默认打开模式（源码 / 分屏 / 预览），即时对所有标签生效并持久化。
+
+        - 保存 `default_open_mode` 到 meta，跨重启生效；
+        - 同步 self.mode 与三个模式按钮的激活态；
+        - 对所有已打开标签逐一 set_mode，并让当前页获得焦点（与手动切模式一致）；
+        - 后续新建/打开/恢复的文档经 _doc_mode_of 取此模式。
+        """
+        if mode not in (MODE_SOURCE, MODE_SPLIT, MODE_PREVIEW):
+            mode = MODE_SOURCE
+        self._default_open_mode = mode
+        self.store.set_meta("default_open_mode", mode, wait=True)
+        for name, button in self._mode_buttons.items():
+            handler_blocked = button.handler_block_by_func(self._on_mode_toggled)
+            button.set_active(name == mode)
+            button.handler_unblock_by_func(self._on_mode_toggled)
+        for page in self._pages.values():
+            page.set_mode(mode)
+            self._save_doc_mode(page)
+        self.mode = mode
+        mode_action = self.lookup_action("view-mode")
+        if mode_action is not None:
+            mode_action.set_state(GLib.Variant.new_string(mode))
+        current = self._current_page()
+        if current is not None:
+            current.view.grab_focus()
+        self._sync_fold_button(current)
 
     # ---- 写作模式
 
@@ -2949,6 +3007,138 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if op == "sort" and arg not in lineops.SORT_MODES:
             hint = f"未知排序方式：{arg}"
         self.show_status(hint or "内容没有变化", 3)
+
+    # ================================================================== 注释与批注
+
+    def toggle_comment(self) -> None:
+        """对当前光标 / 选区所在行切换代码注释（改动走 edited 信号自动保存）。"""
+        page = self._current_page()
+        if page is None:
+            return
+        page.apply_comment_toggle()
+
+    @staticmethod
+    def _page_lines(page: EditorPage) -> list[str]:
+        buf = page.buffer
+        raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        return raw[:-1].split("\n") if raw.endswith("\n") else raw.split("\n")
+
+    def _annotations_of(self, page: EditorPage) -> list[ann_mod.Annotation]:
+        return ann_mod.for_doc(self.store.get_meta(ann_mod.META_KEY), page.doc_id)
+
+    def _save_annotations(self, raw: str) -> None:
+        self.store.set_meta(ann_mod.META_KEY, raw, wait=True)
+
+    def open_annotations(self, *, add_focus: bool = False) -> None:
+        """打开当前文档的批注弹框；若已有则刷新并置前。"""
+        page = self._current_page()
+        if page is None:
+            return
+        lines = self._page_lines(page)
+        anns = ann_mod.relocate(self._annotations_of(page), lines)
+        insert = page.buffer.get_iter_at_mark(page.buffer.get_insert())
+        line = insert.get_line()
+        anchor = lines[line] if 0 <= line < len(lines) else ""
+        if self._annotations_dialog is not None and self._annotations_dialog.get_visible():
+            dlg = self._annotations_dialog
+            dlg.set_annotations(anns)
+            dlg.set_current_line(line, anchor)
+            dlg.present(self)
+            return
+        dlg = AnnotationsDialog(
+            annotations=anns,
+            current_line=line,
+            current_anchor=anchor,
+            doc_title=page.title,
+            on_add=lambda ln, anc, txt: self._on_annotation_add(page, ln, anc, txt),
+            on_edit=lambda aid, txt: self._on_annotation_edit(page, aid, txt),
+            on_delete=lambda aid: self._on_annotation_delete(page, aid),
+            on_jump=lambda ln: self._on_annotation_jump(page, ln),
+        )
+        self._annotations_dialog = dlg
+        dlg.connect("close-request", self._on_annotations_closed)
+        dlg.present(self)
+        if add_focus:
+            dlg.focus_entry()
+
+    def _on_annotations_closed(self, _dlg) -> bool:
+        self._annotations_dialog = None
+        return False
+
+    def _refresh_annotations_dialog(self, page: EditorPage) -> None:
+        dlg = self._annotations_dialog
+        if dlg is None:
+            return
+        lines = self._page_lines(page)
+        anns = ann_mod.relocate(self._annotations_of(page), lines)
+        insert = page.buffer.get_iter_at_mark(page.buffer.get_insert())
+        line = insert.get_line()
+        dlg.set_annotations(anns)
+        dlg.set_current_line(line, lines[line] if 0 <= line < len(lines) else "")
+
+    def _on_annotation_add(self, page: EditorPage, line: int, anchor: str, text: str) -> None:
+        raw = self.store.get_meta(ann_mod.META_KEY)
+        lines = self._page_lines(page)
+        anns = ann_mod.relocate(ann_mod.for_doc(raw, page.doc_id), lines)
+        anns.append(ann_mod.make(page.doc_id, line, anchor, text))
+        cur = raw or "{}"
+        for a in anns:
+            cur = ann_mod.upsert(cur, a)
+        self._save_annotations(cur)
+        self._refresh_annotations_dialog(page)
+        self.show_status(f"已在第 {line + 1} 行添加批注", 3)
+
+    def _on_annotation_edit(self, page: EditorPage, ann_id: str, text: str) -> None:
+        raw = self.store.get_meta(ann_mod.META_KEY)
+        anns = ann_mod.for_doc(raw, page.doc_id)
+        cur = raw or "{}"
+        for a in anns:
+            if a.id == ann_id:
+                a.text = text.strip()
+                cur = ann_mod.upsert(cur, a)
+        self._save_annotations(cur)
+        self._refresh_annotations_dialog(page)
+
+    def _on_annotation_delete(self, page: EditorPage, ann_id: str) -> None:
+        self._save_annotations(ann_mod.remove(self.store.get_meta(ann_mod.META_KEY), page.doc_id, ann_id))
+        self._refresh_annotations_dialog(page)
+        self.show_status("已删除批注", 2)
+
+    def _on_annotation_jump(self, page: EditorPage, line: int) -> None:
+        page.goto_line(line, select_line=True)
+        self.show_status(f"跳转到第 {line + 1} 行", 2)
+
+    # ================================================================== 外挂 HEX 编辑器
+
+    def open_hex_editor(self) -> None:
+        """命令菜单入口：选择本机任意文件，拉起独立进程 gscratchpad-hex（只读默认）。"""
+        dialog = Gtk.FileDialog(title="十六进制打开（独立窗口，只读默认）", modal=True)
+        dialog.open(self, None, self._on_hex_file_chosen, None)
+
+    def _on_hex_file_chosen(self, dialog, result, _data) -> None:
+        try:
+            gfile = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        if gfile is None or not gfile.get_path():
+            return
+        path = gfile.get_path()
+        if not os.path.isfile(path):
+            self.show_status("所选不是普通文件", 3)
+            return
+        # 优先用随主 deb 附带的独立启动器；源码运行时回退到同目录模块
+        launcher = Path("/usr/bin/gscratchpad-hex")
+        if launcher.is_file():
+            cmd = [str(launcher), path]
+        else:
+            cmd = [sys.executable, "-m", "scratchpad.hex_editor", path]
+        try:
+            subprocess.Popen(cmd, start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            self.show_status(f"无法启动十六进制编辑器：{exc}", 4)
+            return
+        self.show_status(f"已在独立窗口打开 {Path(path).name}（只读）", 3)
 
     def format_current_doc(self) -> None:
         page = self._current_page()
@@ -4078,6 +4268,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         from . import versions as _versions
 
         _versions.remove_doc(doc_id)
+        self._save_annotations(ann_mod.drop_doc(self.store.get_meta(ann_mod.META_KEY), doc_id))
         self.remote_registry.unregister(doc_id)
         self.store.delete_document(doc_id)
         if page is not None and page.tab is not None:

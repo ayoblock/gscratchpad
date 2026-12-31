@@ -5,7 +5,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-$PROJECT_ROOT/dist}"
 APP_ID="io.github.gscratchpad.Gscratchpad"
-VERSION="1.18.49"
+VERSION="1.18.50"
 PKG="gscratchpad"
 # staging 必须建在本机 ext4（/tmp）：dist/ 常位于 NTFS/fuseblk，chmod 是
 # no-op，dpkg-deb 会因 DEBIAN 目录权限非 0755 拒绝打包。仅成品 deb 落 dist。
@@ -66,6 +66,19 @@ from scratchpad.application import main
 sys.exit(main())
 LAUNCHER
 chmod 755 "$STAGING/usr/bin/gscratchpad"
+
+echo "==> 生成启动器 /usr/bin/gscratchpad-hex（外挂独立十六进制编辑器）"
+cat > "$STAGING/usr/bin/gscratchpad-hex" <<'HEXLAUNCHER'
+#!/usr/bin/python3
+import sys
+
+sys.path.insert(0, "/usr/lib/gscratchpad")
+
+from scratchpad.hex_editor import main
+
+sys.exit(main())
+HEXLAUNCHER
+chmod 755 "$STAGING/usr/bin/gscratchpad-hex"
 
 cat > "$STAGING/DEBIAN/postinst" <<'POSTINST'
 #!/bin/sh
@@ -177,7 +190,7 @@ echo "==> 构建前权限归一化"
 # 恰为 0755）：目录一律 0755、文件一律 0644，再单独补回可执行位。
 find "$STAGING" -type d -exec chmod 0755 {} +
 find "$STAGING" -type f -exec chmod 0644 {} +
-chmod 0755 "$STAGING/usr/bin/gscratchpad"
+chmod 0755 "$STAGING/usr/bin/gscratchpad" "$STAGING/usr/bin/gscratchpad-hex"
 chmod 0755 "$STAGING/DEBIAN/postinst" "$STAGING/DEBIAN/postrm"
 
 echo "==> 构建 DEB"

@@ -18,6 +18,7 @@ from .sidebar import OutlinePanel  # noqa: E402
 from .folding import FoldEngine, FoldGutter  # noqa: E402
 from .clipboard import set_clipboard_utf8  # noqa: E402
 from . import lineops  # noqa: E402
+from . import code_comment  # noqa: E402
 from . import doc_encoding  # noqa: E402
 from . import escapecodec  # noqa: E402
 from . import outline as outline_mod  # noqa: E402
@@ -1538,6 +1539,67 @@ class EditorPage(Gtk.Box):
         self._replace_lines(new_lines, cursor_line, trailing_nl=trailing_nl)
         return True
 
+    # ------------------------------------------------------------------ 注释
+    def comment_delimiters(self) -> tuple[str | None, str | None, str | None]:
+        """注释定界符：优先 GtkSource.Language 元数据，缺失时回退静态映射。"""
+        lang = self.buffer.get_language()
+        if lang is not None:
+            line = lang.get_metadata("line-comment-start") or None
+            bstart = lang.get_metadata("block-comment-start") or None
+            bend = lang.get_metadata("block-comment-end") or None
+            if line or (bstart and bend):
+                return line, bstart, bend
+        lang_id = self._lang_id or formats.lang_for_format(self.format)
+        return code_comment.delimiters_for_lang(lang_id)
+
+    def apply_comment_toggle(self) -> bool:
+        """对选区覆盖的整行（无选区时当前行）加 / 去代码注释。"""
+        delims = self.comment_delimiters()
+        if not any(delims):
+            self.emit("request-toast", "当前格式无注释定界符")
+            return False
+        self._folding.unfold_all()
+        buf = self.buffer
+        raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        trailing_nl = raw.endswith("\n")
+        lines = (raw[:-1] if trailing_nl else raw).split("\n")
+        span = self._selection_lines()
+        had_multiline = span is not None and span[1] > span[0]
+        if span is None:
+            insert = buf.get_iter_at_mark(buf.get_insert())
+            span = (insert.get_line(), insert.get_line())
+        new_lines, cursor_line = code_comment.toggle_comment(lines, span[0], span[1], delims)
+        if new_lines == lines:
+            return False
+        self._replace_lines(new_lines, cursor_line, trailing_nl=trailing_nl)
+        if had_multiline:
+            # 注释 / 取消注释不改变行数：恢复整行选区，便于连续切换
+            buf = self.buffer
+            n = buf.get_line_count()
+            s = min(span[0], n - 1)
+            e = min(span[1], n - 1)
+            start = buf.get_iter_at_line(s)[1]
+            end = buf.get_iter_at_line(e + 1)[1] if e + 1 < n else buf.get_end_iter()
+            buf.select_range(start, end)
+        return True
+
+    def goto_line(self, line: int, *, select_line: bool = False) -> None:
+        """把光标移到 0 基行 line 并滚动到视口；select_line 时选中整行（批注跳转用）。"""
+        buf = self.buffer
+        n = buf.get_line_count()
+        line = max(0, min(line, n - 1))
+        self.view.grab_focus()
+        start = buf.get_iter_at_line(line)[1]  # GTK 4.22 经 Python 暴露为 (ok, iter)
+        if select_line:
+            if line + 1 < n:
+                end = buf.get_iter_at_line(line + 1)[1]
+                end.backward_char()
+            else:
+                end = buf.get_end_iter()
+            buf.select_range(start, end)
+        else:
+            buf.place_cursor(start)
+        self.view.scroll_to_mark(buf.get_insert(), 0.1, True, 0.0, 0.3)
 
     def _insert_template(self, template: str, title: str | None = None) -> None:
         rendered = snippets.render(
@@ -2020,6 +2082,9 @@ class EditorPage(Gtk.Box):
         menu = Gio.Menu()
         menu.append_submenu("编码与换行", enc)
         menu.append_submenu("行操作", ops)
+        menu.append("注释 / 取消注释", "win.comment-toggle")
+        menu.append("添加批注…", "win.annotation-add")
+        menu.append("查看批注…", "win.annotations")
         menu.append("历史版本", "win.versions")
         menu.append("格式化排版", "win.format-doc")
         menu.append("管道外部命令…", "win.pipe")
