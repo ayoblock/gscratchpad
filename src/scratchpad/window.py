@@ -21,7 +21,6 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from . import annotations as ann_mod  # noqa: E402
-from .annotations_dialog import AnnotationsDialog  # noqa: E402
 from . import assets, doc_encoding, formats, keymap, lineops, mdicons, paths, snippets  # noqa: E402
 from .dav_config import SyncManager  # noqa: E402
 from .dav_dialog import SyncDialog  # noqa: E402
@@ -226,7 +225,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._goto_dialog = None  # Goto Anything 弹框（防 GC）
         self._goto_line_dialog = None  # 跳转到行弹框（防 GC）
         self._settings_dialog = None  # 独立设置弹框（防 GC）
-        self._annotations_dialog = None  # 批注弹框（防 GC）
+        self._panel_tab = self.store.get_meta("inline_panel_tab", "outline")
+        if self._panel_tab not in ("outline", "annotations"):
+            self._panel_tab = "outline"
         self.snippets: list[snippets.Snippet] = []
         self._snippet_actions: list[str] = []
         self._snippets_dialog = None
@@ -540,14 +541,22 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         # （libadwaita 给所有 button 默认 bold，须显式覆盖）
         self.md_toggle.set_css_classes(["md-toggle", "md-header-btn"])
 
-        # 文档大纲开关（方案 B）：排在「Aa」左侧，F8 或本按钮开合页内大纲栏；
-        # 三模式全显、与左栏大纲页并存，默认展开，点击标题跳转不自动收起。
+        # 文档大纲开关：排在「Aa」左侧，F8 或本按钮开合右侧栏；
+        # 提示词只给名称与快捷键。
         self.outline_toggle = Gtk.ToggleButton(
             icon_name="view-list-bullet-symbolic",
-            tooltip_text="文档大纲（F8，页内大纲栏）",
+            tooltip_text="文档大纲（F8）",
             active=self.store.get_meta("inline_outline_visible", "1") != "0",
         )
         self.outline_toggle.connect("toggled", self._on_outline_toggled)
+        # 文档批注开关（1.18.52）：排在「文档大纲」右侧，Ctrl+F8 切到批注页；
+        # 提示词仅名称与快捷键，无其它说明。
+        self.annotation_toggle = Gtk.ToggleButton(
+            icon_name="annotations-text-symbolic",
+            tooltip_text="文档批注（Ctrl+F8）",
+            active=False,
+        )
+        self.annotation_toggle.connect("toggled", self._on_annotation_toggled)
         self.md_toggle.connect("toggled", self._on_md_toolbar_toggled)
 
         # 日间 / 夜间主题切换（持久化到 meta，重启后保持）
@@ -557,6 +566,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.theme_button.connect("clicked", lambda *_: self.toggle_theme())
         header.pack_end(self.theme_button)
         header.pack_end(self.md_toggle)
+        # pack_end 后 packed 的更靠左：先 pack 批注、再 pack 大纲 → 批注在大纲右侧
+        header.pack_end(self.annotation_toggle)
         header.pack_end(self.outline_toggle)
 
         # 1.18.30：缩小标题栏按钮图标之间的间距。Adw.HeaderBar 的 start/end
@@ -682,6 +693,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         # 应用启动时的页内大纲显隐（默认展开，不沿用旧浮层偏好；启动无需动画）
         for page in self._pages.values():
             page.set_outline_visible(self.outline_toggle.get_active(), animate=False)
+        self._sync_annotation_toggle()
+        self._refresh_annotations_panel()
 
         self._rebuild_recent_menu()
         self.sidebar.refresh()
@@ -874,7 +887,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 "视图",
                 [
                     Command("显示 / 隐藏侧边栏", "win.toggle-sidebar", keywords="sidebar 侧栏"),
-                    Command("显示 / 隐藏文档大纲（页内大纲栏）", "win.toggle-outline", keywords="outline 大纲 目录 toc"),
+                    Command("显示 / 隐藏文档大纲（F8）", "win.toggle-outline", keywords="outline 大纲 目录 toc"),
+                    Command("文档批注（Ctrl+F8）", "win.toggle-annotations", keywords="annotation notes 批注 备注 审阅"),
                     Command("全部折叠", "win.fold-all", keywords="fold 折叠 全部 收起"),
                     Command("全部展开", "win.unfold-all", keywords="unfold 展开 全部"),
                 ],
@@ -1238,6 +1252,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("export-pdf", lambda *_: self.export_pdf())
         add("toggle-sidebar", lambda *_: self.toggle_sidebar())
         add("toggle-outline", lambda *_: self.toggle_outline())
+        add("toggle-annotations", lambda *_: self.toggle_annotations())
         add("fold-all", lambda *_: self._fold_all())
         add("unfold-all", lambda *_: self._unfold_all())
         add("toggle-fullscreen", lambda *_: self.toggle_fullscreen())
@@ -1727,6 +1742,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             self._update_stats(page)
             self._update_format_button(page)
             self._sync_undo_buttons(page)
+            self._refresh_annotations_panel(page)
             self.save_label.set_tooltip_text(
                 self.store.source_path_of(page.doc_id) or None
             )
@@ -2585,6 +2601,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.set_outline_visible(
             button.get_active(), persist=not self._suppress_outline_persist
         )
+        # 栏隐藏时同步熄灭批注图标；显示时按当前页签恢复批注图标态
+        self._sync_annotation_toggle()
 
     def set_outline_visible(self, visible: bool, *, persist: bool = True,
                             animate: bool = True) -> None:
@@ -2607,6 +2625,53 @@ class ScratchpadWindow(Adw.ApplicationWindow):
 
     def toggle_outline(self) -> None:
         self.outline_toggle.set_active(not self.outline_toggle.get_active())
+
+    # ---- 右侧栏页签：大纲 / 批注（1.18.52）----
+
+    def _sync_annotation_toggle(self) -> None:
+        """按栏显隐与当前页签同步右上角「文档批注」按钮激活态（不触发回调）。"""
+        active = self.outline_toggle.get_active() and self._panel_tab == "annotations"
+        if self.annotation_toggle.get_active() != active:
+            self._suppress_panel_tab_sync = True
+            try:
+                self.annotation_toggle.set_active(active)
+            finally:
+                self._suppress_panel_tab_sync = False
+
+    def set_panel_tab(self, tab: str, *, persist: bool = True) -> None:
+        """切换右侧栏「大纲 / 批注」页签，作用于所有标签，持久化偏好。"""
+        tab = "annotations" if tab == "annotations" else "outline"
+        self._panel_tab = tab
+        for page in self._pages.values():
+            if page.outline_panel is not None:
+                page.outline_panel.set_tab(tab)
+        self._sync_annotation_toggle()
+        if persist:
+            self.store.set_meta("inline_panel_tab", tab)
+        self._refresh_annotations_panel()
+
+    def _on_annotation_toggled(self, button) -> None:
+        if getattr(self, "_suppress_panel_tab_sync", False):
+            return
+        if button.get_active():
+            # 打开栏（若尚未展开）并切到批注页
+            if not self.outline_toggle.get_active():
+                self._suppress_outline_persist = True
+                try:
+                    self.outline_toggle.set_active(True)
+                finally:
+                    self._suppress_outline_persist = False
+                self._sync_annotation_toggle()
+            self.set_panel_tab("annotations")
+            page = self._current_page()
+            if page is not None and page.outline_panel is not None:
+                GLib.idle_add(page.outline_panel.annotations_panel.focus_entry)
+        else:
+            self.set_panel_tab("outline")
+
+    def toggle_annotations(self) -> None:
+        """Ctrl+F8：在「批注」与「大纲」页签间切换（并确保栏展开）。"""
+        self.annotation_toggle.set_active(self._panel_tab != "annotations")
 
     # ---- 窗口框体（菜单「其他」：全屏 F11 / 无边框 Ctrl+Alt+B）----
 
@@ -2716,6 +2781,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._outline_timer = None
         if getattr(self, "sidebar", None) is None:
             return False
+        self._refresh_annotations_panel()
         page = self._current_page()
         if page is None:
             self._outline_sig = ()
@@ -3030,50 +3096,30 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.store.set_meta(ann_mod.META_KEY, raw, wait=True)
 
     def open_annotations(self, *, add_focus: bool = False) -> None:
-        """打开当前文档的批注弹框；若已有则刷新并置前。"""
+        """命令 / 右键入口：展开右侧栏并切到批注页签，按需要聚焦内嵌输入行。"""
         page = self._current_page()
         if page is None:
             return
-        lines = self._page_lines(page)
-        anns = ann_mod.relocate(self._annotations_of(page), lines)
-        insert = page.buffer.get_iter_at_mark(page.buffer.get_insert())
-        line = insert.get_line()
-        anchor = lines[line] if 0 <= line < len(lines) else ""
-        if self._annotations_dialog is not None and self._annotations_dialog.get_visible():
-            dlg = self._annotations_dialog
-            dlg.set_annotations(anns)
-            dlg.set_current_line(line, anchor)
-            dlg.present(self)
-            return
-        dlg = AnnotationsDialog(
-            annotations=anns,
-            current_line=line,
-            current_anchor=anchor,
-            doc_title=page.title,
-            on_add=lambda ln, anc, txt: self._on_annotation_add(page, ln, anc, txt),
-            on_edit=lambda aid, txt: self._on_annotation_edit(page, aid, txt),
-            on_delete=lambda aid: self._on_annotation_delete(page, aid),
-            on_jump=lambda ln: self._on_annotation_jump(page, ln),
-        )
-        self._annotations_dialog = dlg
-        dlg.connect("closed", self._on_annotations_closed)
-        dlg.present(self)
-        if add_focus:
-            dlg.focus_entry()
+        if not self.outline_toggle.get_active():
+            self.outline_toggle.set_active(True)
+        self.set_panel_tab("annotations")
+        self._refresh_annotations_panel(page)
+        if add_focus and page.outline_panel is not None:
+            GLib.idle_add(page.outline_panel.annotations_panel.focus_entry)
 
-    def _on_annotations_closed(self, _dlg) -> None:
-        self._annotations_dialog = None
-
-    def _refresh_annotations_dialog(self, page: EditorPage) -> None:
-        dlg = self._annotations_dialog
-        if dlg is None:
+    def _refresh_annotations_panel(self, page: EditorPage | None = None) -> None:
+        """按当前正文 relocate 批注行号并刷新当前标签的页内批注栏。"""
+        if page is None:
+            page = self._current_page()
+        if page is None or page.outline_panel is None:
             return
         lines = self._page_lines(page)
         anns = ann_mod.relocate(self._annotations_of(page), lines)
         insert = page.buffer.get_iter_at_mark(page.buffer.get_insert())
         line = insert.get_line()
-        dlg.set_annotations(anns)
-        dlg.set_current_line(line, lines[line] if 0 <= line < len(lines) else "")
+        panel = page.outline_panel.annotations_panel
+        panel.set_annotations(anns)
+        panel.set_current_line(line, lines[line] if 0 <= line < len(lines) else "")
 
     def _on_annotation_add(self, page: EditorPage, line: int, anchor: str, text: str) -> None:
         raw = self.store.get_meta(ann_mod.META_KEY)
@@ -3084,7 +3130,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         for a in anns:
             cur = ann_mod.upsert(cur, a)
         self._save_annotations(cur)
-        self._refresh_annotations_dialog(page)
+        self._refresh_annotations_panel(page)
         self.show_status(f"已在第 {line + 1} 行添加批注", 3)
 
     def _on_annotation_edit(self, page: EditorPage, ann_id: str, text: str) -> None:
@@ -3096,11 +3142,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 a.text = text.strip()
                 cur = ann_mod.upsert(cur, a)
         self._save_annotations(cur)
-        self._refresh_annotations_dialog(page)
+        self._refresh_annotations_panel(page)
 
     def _on_annotation_delete(self, page: EditorPage, ann_id: str) -> None:
         self._save_annotations(ann_mod.remove(self.store.get_meta(ann_mod.META_KEY), page.doc_id, ann_id))
-        self._refresh_annotations_dialog(page)
+        self._refresh_annotations_panel(page)
         self.show_status("已删除批注", 2)
 
     def _on_annotation_jump(self, page: EditorPage, line: int) -> None:

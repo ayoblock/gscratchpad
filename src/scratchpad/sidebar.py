@@ -1444,16 +1444,38 @@ class OutlinePanel(OutlineViewMixin, Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["outline-inline-content"])
         self.window = window
 
+        # 1.18.52：右侧栏双页签「大纲 / 批注」，与右上角两枚图标 + F8 / Ctrl+F8 对应
+        tab_bar = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=2,
+            margin_start=10,
+            margin_end=6,
+            margin_top=4,
+            margin_bottom=2,
+        )
+        self.tab_outline = Gtk.ToggleButton(label="大纲", css_classes=["outline-act", "outline-tab"])
+        self.tab_annotations = Gtk.ToggleButton(label="批注", css_classes=["outline-act", "outline-tab"])
+        self.tab_outline.connect("clicked", lambda *_: self.window.set_panel_tab("outline"))
+        self.tab_annotations.connect("clicked", lambda *_: self.window.set_panel_tab("annotations"))
+        tab_bar.append(self.tab_outline)
+        tab_bar.append(self.tab_annotations)
+        self.append(tab_bar)
+
+        self.stack = Gtk.Stack(hexpand=True, vexpand=True)
+        self.append(self.stack)
+
+        # ---- 大纲页
+        outline_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
         bar = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=6,
             margin_start=12,
             margin_end=6,
-            margin_top=6,
+            margin_top=2,
             margin_bottom=6,
         )
         self._build_outline_bar(bar)
-        self.append(bar)
+        outline_page.append(bar)
 
         self.outline_list = Gtk.ListBox(css_classes=["navigation-sidebar", "outline-list"])
         self.outline_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1464,7 +1486,7 @@ class OutlinePanel(OutlineViewMixin, Gtk.Box):
         scroller = Gtk.ScrolledWindow(vexpand=True)
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_child(self.outline_list)
-        self.append(scroller)
+        outline_page.append(scroller)
 
         self.outline_hint = Gtk.Label(
             label="点击标题跳转，点 - / + 折叠子标题",
@@ -1476,4 +1498,19 @@ class OutlinePanel(OutlineViewMixin, Gtk.Box):
             css_classes=["dim-label", "caption"],
         )
         self.hint = self.outline_hint
-        self.append(self.outline_hint)
+        outline_page.append(self.outline_hint)
+        self.stack.add_named(outline_page, "outline")
+
+        # ---- 批注页
+        from .annotations_panel import AnnotationsPanel  # noqa: E402（延迟导入避免循环）
+
+        self.annotations_panel = AnnotationsPanel(window)
+        self.stack.add_named(self.annotations_panel, "annotations")
+        self.set_tab(getattr(window, "_panel_tab", "outline"))
+
+    def set_tab(self, tab: str) -> None:
+        """切换页签并同步两个 ToggleButton 的激活态。"""
+        tab = "annotations" if tab == "annotations" else "outline"
+        self.stack.set_visible_child_name(tab)
+        self.tab_outline.set_active(tab == "outline")
+        self.tab_annotations.set_active(tab == "annotations")

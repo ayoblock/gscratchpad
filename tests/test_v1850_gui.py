@@ -118,20 +118,18 @@ class V1850Test:
         page = w._current_page()
         buf = page.buffer
         buf.place_cursor(buf.get_iter_at_line(2)[1])
-        # 走真实弹框路径（1.18.51 修复：GTK4 TextView 无 placeholder + Adw.Dialog 用 closed 信号）
+        # 1.18.52：批注并入页内大纲栏双页签，走内嵌输入行添加
         w.activate_action("win.annotation-add")
-        dlg = w._annotations_dialog
-        if dlg is not None:
-            self.out["annotation_dialog_opened"] = True
-            dlg._entry.get_buffer().set_text("检查输出")
-            dlg._on_add_clicked(None)
-        else:
-            self.out["annotation_dialog_opened"] = False
+        panel = page.outline_panel
+        ap = panel.annotations_panel
+        self.out["annotation_dialog_opened"] = panel.stack.get_visible_child_name() == "annotations"
+        ap.entry.set_text("检查输出")
+        ap._on_add_clicked(None)
         anns = w._annotations_of(page)
         self.out["annotation_added"] = len(anns) == 1 and anns[0].text == "检查输出"
         self.out["annotation_meta_persisted"] = bool(w.store.get_meta(ann_mod.META_KEY))
-        w.activate_action("win.annotations")  # 查看批注：复用同一弹框刷新
-        self.out["annotation_view_reuses_dialog"] = w._annotations_dialog is dlg
+        w.activate_action("win.annotations")  # 查看批注：仍在批注页签
+        self.out["annotation_view_reuses_dialog"] = panel.stack.get_visible_child_name() == "annotations"
         w._on_annotation_jump(page, 0)  # 第 0 行有内容，跳转并选中整行
         self.out["annotation_jump_selects_line"] = buf.get_has_selection()
         if anns:
