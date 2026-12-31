@@ -19,7 +19,7 @@ gi.require_version("GdkPixbuf", "2.0")
 
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import assets, formats, keymap, lineops, mdicons, paths, snippets  # noqa: E402
+from . import assets, doc_encoding, formats, keymap, lineops, mdicons, paths, snippets  # noqa: E402
 from .dav_config import SyncManager  # noqa: E402
 from .dav_dialog import SyncDialog  # noqa: E402
 from .command_menu import (
@@ -153,17 +153,20 @@ def _human_size(size: float) -> str:
     return f"{value:.1f} GB"
 
 
-def _read_text_file(path: Path) -> str:
-    """读取文本文件：utf-8 → gb18030 → latin-1 逐级降级；含 NUL 视为二进制。"""
+def _read_text_file(path: Path) -> tuple[str, "doc_encoding.DocEncoding"]:
+    """读取文本文件并探测编码/BOM/换行符；含 NUL 视为二进制。
+
+    返回 (LF 归一化文本, DocEncoding)，供打开/重载时继承原文件编码属性。
+    UTF-16 LE/BE 含 NUL 字节，按 BOM 识别后放行，不误判为二进制。
+    """
+    from . import doc_encoding
+
     data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return doc_encoding.decode(data)
     if b"\x00" in data[:4096]:
         raise ValueError("二进制文件，不支持作为文本打开")
-    for encoding in ("utf-8", "gb18030"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("latin-1", errors="replace")
+    return doc_encoding.decode(data)
 
 
 class ScratchpadWindow(Adw.ApplicationWindow):
@@ -713,6 +716,14 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self.scroll_sync_button.connect("toggled", self._on_sync_button)
         bar.append(self.scroll_sync_button)
 
+        # 一键折叠 / 展开（1.18.48）：有折叠时全部展开，否则全部折叠
+        self.fold_button = Gtk.Button(
+            label="折叠",
+            tooltip_text="一键折叠全部段落 / 代码块；已折叠时点击全部展开",
+        )
+        self.fold_button.connect("clicked", lambda *_: self.toggle_fold_all())
+        bar.append(self.fold_button)
+
         self.save_icon = Gtk.Image(icon_name="object-select-symbolic", css_classes=["dim-label"])
         self.save_label = Gtk.Label(label="已保存", css_classes=["dim-label"])
         # 状态栏瞬时消息（1.18.42）：替代弹框式 toast，常态空文本不占宽度
@@ -785,6 +796,24 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("打开本机文件…", "win.open-file", keywords="open 打开 文件"),
                     Command("打开远程文件", "win.remote-open", keywords="webdav sftp ssh remote 远程 打开"),
                     Command("保存到本机文件", "win.save-file", keywords="save 保存 写入"),
+                    *[
+                        Command(
+                            f"保存编码：{label}",
+                            "win.doc-encoding",
+                            token,
+                            keywords=f"encoding charset 编码 UTF GBK BOM {label}",
+                        )
+                        for label, token in doc_encoding.ENCODING_CHOICES
+                    ],
+                    *[
+                        Command(
+                            f"换行符：{label}",
+                            "win.doc-line-ending",
+                            token,
+                            keywords=f"line ending 换行 CRLF LF {label}",
+                        )
+                        for label, token in doc_encoding.LINE_ENDING_CHOICES
+                    ],
                     Command("重命名标签", "win.rename-tab", keywords="rename 改名"),
                     Command("插入图片…", "win.insert-image", keywords="image 图片 插图"),
                     Command("导出为 PDF…", "win.export-pdf", keywords="pdf 导出 打印 export"),
@@ -816,6 +845,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("下方插入空行", "win.line-insert-below", keywords="line insert blank 下方 空行"),
                     Command("删除重复行", "win.line-dedup", keywords="line dedup 去重 重复行"),
                     Command("删除空行", "win.line-blank", keywords="line blank 空行 删除"),
+                    Command("增加行号", "win.line-add-line-numbers", keywords="line number 行号 编号"),
+                    Command("删除行首尾空格", "win.line-strip-lines", keywords="strip trim 首尾 空格 空白"),
                     *[
                         Command(
                             f"行排序：{label}",
@@ -832,6 +863,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 [
                     Command("显示 / 隐藏侧边栏", "win.toggle-sidebar", keywords="sidebar 侧栏"),
                     Command("显示 / 隐藏文档大纲（页内大纲栏）", "win.toggle-outline", keywords="outline 大纲 目录 toc"),
+                    Command("全部折叠", "win.fold-all", keywords="fold 折叠 全部 收起"),
+                    Command("全部展开", "win.unfold-all", keywords="unfold 展开 全部"),
                 ],
             ),
             CommandSection(
@@ -1184,6 +1217,8 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("export-pdf", lambda *_: self.export_pdf())
         add("toggle-sidebar", lambda *_: self.toggle_sidebar())
         add("toggle-outline", lambda *_: self.toggle_outline())
+        add("fold-all", lambda *_: self._fold_all())
+        add("unfold-all", lambda *_: self._unfold_all())
         add("toggle-fullscreen", lambda *_: self.toggle_fullscreen())
         add("toggle-borderless", lambda *_: self.toggle_borderless())
         add(
@@ -1196,12 +1231,13 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         add("goto-line", lambda *_: self.open_goto_line())
         add("goto-anything", lambda *_: self.open_goto_anything())
         add(
-            "copy-as-encoding",
-            lambda _a, value: (
-                self._current_page().copy_as_encoded(value.get_string())
-                if self._current_page() is not None
-                else None
-            ),
+            "doc-encoding",
+            lambda _a, value: self.set_doc_encoding_choice(value.get_string()),
+            GLib.VariantType.new("s"),
+        )
+        add(
+            "doc-line-ending",
+            lambda _a, value: self.set_doc_line_ending_choice(value.get_string()),
             GLib.VariantType.new("s"),
         )
         add("fs-search", lambda *_: self.open_folder_search())
@@ -1579,6 +1615,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page.connect("edited", self._on_page_edited, page)
         page.connect("stats-changed", self._on_page_stats, page)
         page.connect("cursor-moved", self._on_page_cursor, page)
+        page.connect("selection-changed", self._on_page_selection, page)
         page.connect("request-toast", self._on_page_request_toast, page)
         page.buffer.connect("notify::can-undo", self._on_undo_state_changed, page)
         page.buffer.connect("notify::can-redo", self._on_undo_state_changed, page)
@@ -1814,10 +1851,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if not linked:
             return
         try:
-            text = _read_text_file(Path(linked))
+            text, spec = _read_text_file(Path(linked))
         except (OSError, ValueError) as exc:
             self.show_status(f"无法重新加载 {Path(linked).name}：{exc}", 5)
             return
+        self._set_doc_encoding(doc_id, spec)
         baseline = self._disk_baselines.get(doc_id)
         unchanged = page.snapshot_text() == (
             baseline if baseline is not None else text
@@ -1974,14 +2012,52 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         if self.tabview.get_selected_page() is page.tab:
             self._update_cursor(page)
 
+    def _on_page_selection(self, _page, page) -> None:
+        """选区变化（1.18.48）：有选区时状态栏字符/词静默显示所选区域。"""
+        if self.tabview.get_selected_page() is page.tab:
+            self._update_cursor(page)
+
     def _update_stats(self, page: EditorPage) -> None:
         chars, words = page.stats()
         self._stats_cache = (chars, words)
+        self._sync_fold_button(page)
         self._update_cursor(page)
+
+    def _sync_fold_button(self, page: EditorPage | None = None) -> None:
+        page = page if page is not None else self._current_page()
+        folded = bool(page is not None and page._folding.has_folds())
+        self.fold_button.set_label("展开" if folded else "折叠")
+
+    def _fold_all(self) -> None:
+        page = self._current_page()
+        if page is None:
+            return
+        n = page._folding.fold_all()
+        self._sync_fold_button(page)
+        if n == 0:
+            self.show_status("当前文档没有可折叠的段落或代码块", 3)
+
+    def _unfold_all(self) -> None:
+        page = self._current_page()
+        if page is None:
+            return
+        page._folding.unfold_all()
+        self._sync_fold_button(page)
+
+    def toggle_fold_all(self) -> None:
+        """状态栏按钮：有折叠则全部展开，否则全部折叠。"""
+        page = self._current_page()
+        if page is None:
+            return
+        if page._folding.has_folds():
+            self._unfold_all()
+        else:
+            self._fold_all()
 
     def _update_cursor(self, page: EditorPage) -> None:
         line, col = page.cursor_line_col()
-        chars, words = self._stats_cache
+        sel = page.selection_stats()
+        chars, words = sel if sel is not None else self._stats_cache
         self.stats_label.set_text(f"Ln {line}, Col {col} · 字符 {chars} · 词 {words}")
 
     def _update_format_button(self, page: EditorPage) -> None:
@@ -3457,7 +3533,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 last_opened = resolved
                 continue
             try:
-                text = _read_text_file(resolved)
+                text, spec = _read_text_file(resolved)
             except (OSError, ValueError) as exc:
                 self.show_status(f"无法打开 {resolved.name}：{exc}", 5)
                 continue
@@ -3468,6 +3544,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             except RuntimeError as exc:
                 self.show_status(f"创建文档失败：{exc}", 5)
                 continue
+            self._set_doc_encoding(doc.id, spec)
             saved = replace(doc, content=text, revision=doc.revision + 1)
             self.store.submit_save(saved, wait=True)
             self.store.set_source_path(doc.id, str(resolved))
@@ -3569,14 +3646,65 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                 skipped += 1
                 continue
             try:
-                text = _read_text_file(Path(src))
+                text, spec = _read_text_file(Path(src))
             except (OSError, ValueError):
                 continue
+            self._set_doc_encoding(page.doc_id, spec)
             self._apply_reloaded_text(page, text, announce=False)
             reloaded += 1
         if skipped:
             self.show_status(f"{skipped} 个标签在应用内有未保存的修改，未自动刷新，请手动核对", 8)
         return reloaded, skipped
+
+    # ---- 文档保存编码与换行符（1.18.48） ----
+
+    @staticmethod
+    def _encoding_key(doc_id: str) -> str:
+        return f"encoding:{doc_id}"
+
+    def _doc_encoding(self, doc_id: str) -> "doc_encoding.DocEncoding":
+        from . import doc_encoding
+
+        return doc_encoding.parse_spec(self.store.get_meta(self._encoding_key(doc_id)))
+
+    def _set_doc_encoding(self, doc_id: str, spec: "doc_encoding.DocEncoding") -> None:
+        from . import doc_encoding
+
+        self.store.set_meta(self._encoding_key(doc_id), doc_encoding.format_spec(spec))
+
+    def set_doc_encoding_choice(self, choice: str) -> None:
+        """切换当前文档的保存编码（含 BOM），并立即写回已关联的本机文件。"""
+        from . import doc_encoding
+
+        page = self._current_page()
+        if page is None or not page.doc_id:
+            return
+        spec = doc_encoding.from_choice(choice, self._doc_encoding(page.doc_id))
+        if spec == self._doc_encoding(page.doc_id):
+            self.show_status(f"保存编码已是 {spec.label()}", 3)
+            return
+        self._set_doc_encoding(page.doc_id, spec)
+        linked = self.store.source_path_of(page.doc_id)
+        if linked and self.remote_registry.get(page.doc_id) is None:
+            self._write_doc_to_file(page, Path(linked))
+        self.show_status(f"保存编码：{spec.label()}" + ("（已写回文件）" if linked else "（写盘生效）"), 4)
+
+    def set_doc_line_ending_choice(self, line_ending: str) -> None:
+        """切换当前文档的换行符（LF / CRLF），并立即写回已关联的本机文件。"""
+        from . import doc_encoding
+
+        page = self._current_page()
+        if page is None or not page.doc_id:
+            return
+        spec = doc_encoding.with_line_ending(self._doc_encoding(page.doc_id), line_ending)
+        if spec == self._doc_encoding(page.doc_id):
+            self.show_status(f"换行符已是 {spec.label()}", 3)
+            return
+        self._set_doc_encoding(page.doc_id, spec)
+        linked = self.store.source_path_of(page.doc_id)
+        if linked and self.remote_registry.get(page.doc_id) is None:
+            self._write_doc_to_file(page, Path(linked))
+        self.show_status(f"换行符：{line_ending}" + ("（已写回文件）" if linked else "（写盘生效）"), 4)
 
     def save_active_to_file(self) -> None:
         """Ctrl+S：已关联文件 → 原子写回该文件；未关联 → 弹出另存为。"""
@@ -3626,9 +3754,11 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         except OSError:
             pass  # 快照失败不阻塞保存
         from .store import _atomic_write
+        from . import doc_encoding
 
         try:
-            _atomic_write(path, page.snapshot_text().encode("utf-8"), mode=0o644)
+            spec = self._doc_encoding(page.doc_id)
+            _atomic_write(path, doc_encoding.encode(page.snapshot_text(), spec), mode=0o644)
         except OSError as exc:
             self.show_status(f"保存失败：{exc}", 0)
             self._set_save_ui("error", f"写入 {path.name} 失败")
@@ -3853,6 +3983,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page.connect("edited", self._on_page_edited, page)
         page.connect("stats-changed", self._on_page_stats, page)
         page.connect("cursor-moved", self._on_page_cursor, page)
+        page.connect("selection-changed", self._on_page_selection, page)
         page.connect("request-toast", self._on_page_request_toast, page)
         page.buffer.connect("notify::can-undo", self._on_undo_state_changed, page)
         page.buffer.connect("notify::can-redo", self._on_undo_state_changed, page)

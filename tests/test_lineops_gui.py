@@ -153,9 +153,10 @@ class LineOpsTest:
             c.target for c in line_section.items if c.action == "win.line-sort"
         } == set(lineops.SORT_MODES)
 
-        # 右键菜单核对（1.18.27 移除「折叠当前区块」后为 5 项）
+        # 右键菜单顶层 7 项：编码与换行、行操作、历史版本、格式化排版、
+        # 管道外部命令、简体→繁体、繁体→简体
         extra = self.page.view.get_extra_menu()
-        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 6
+        self.out["extra_menu_items"] = extra is not None and extra.get_n_items() == 7
         ops_sub = self._submenu(extra, "行操作") if extra is not None else None
         sort_sub = self._submenu(ops_sub, "行排序") if ops_sub is not None else None
         self.out["context_has_lineops"] = ops_sub is not None

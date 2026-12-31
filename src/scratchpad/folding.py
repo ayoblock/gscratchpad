@@ -126,6 +126,34 @@ class FoldEngine:
     def has_folds(self) -> bool:
         return bool(self._folds)
 
+    def fold_all(self) -> int:
+        """一键折叠全部互不重叠的可折叠块，返回实际折叠数。
+
+        影子恢复模型用「左重力 mark + chunk」保管被折叠文本；若折叠嵌套块，
+        内外层的 mark 会落在同一位置，expand_text 按位置拼接时顺序不可控，
+        会破坏「展开恒为全文」的不变量。因此只折叠区间内不含已有 Fold mark
+        的块，从小到大优先折外层，每折一块即 recompute 并重取行号。
+        """
+        count = 0
+        for _ in range(10000):
+            self.recompute()
+            occupied = {self._header_line(f) + 1 for f in self._folds}
+            picked = None
+            for line in sorted(self._foldable):
+                if self.is_folded_at(line):
+                    continue
+                end_line = self._block_end(line)
+                if end_line is None or end_line <= line:
+                    continue
+                if any(line + 1 <= m <= end_line for m in occupied):
+                    continue
+                picked = line
+                break
+            if picked is None or not self.fold_at(picked):
+                break
+            count += 1
+        return count
+
     def expand_text(self) -> str:
         """返回展开后的全文（保存 / 预览 / 统计用）。"""
         buf = self._buffer

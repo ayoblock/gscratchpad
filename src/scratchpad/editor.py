@@ -16,8 +16,9 @@ from gi.repository import Adw, Gdk, GLib, Gio, GObject, Gtk, GtkSource  # noqa: 
 from .preview import PreviewPane  # noqa: E402
 from .sidebar import OutlinePanel  # noqa: E402
 from .folding import FoldEngine, FoldGutter  # noqa: E402
-from .clipboard import set_clipboard_encoded, set_clipboard_utf8  # noqa: E402
+from .clipboard import set_clipboard_utf8  # noqa: E402
 from . import lineops  # noqa: E402
+from . import doc_encoding  # noqa: E402
 from . import escapecodec  # noqa: E402
 from . import outline as outline_mod  # noqa: E402
 from . import scrollsync  # noqa: E402
@@ -27,9 +28,6 @@ from . import formats  # noqa: E402
 MODE_SOURCE = "source"
 MODE_SPLIT = "split"
 MODE_PREVIEW = "preview"
-
-# 右键「复制为其它编码」子菜单的选项（单一事实来源，菜单与测试共用）
-COPY_ENCODINGS = (("GBK", "gbk"), ("UTF-16", "utf-16"))
 
 # 写作模式：可选百分比与最小行宽（小窗口下防止文本被挤成几个字一行）
 WRITING_PCTS = (50, 75, 85)
@@ -77,6 +75,8 @@ class EditorPage(Gtk.Box):
         "stats-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # 光标移动（行 / 列变化）：状态栏 Ln,Col 用
         "cursor-moved": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # 选区变化：状态栏字符/词统计随选区切换（1.18.48）
+        "selection-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # 编辑器工具向窗口 toast 通道发提示（如「已在选区内替换 N 处」）
         "request-toast": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
@@ -173,6 +173,7 @@ class EditorPage(Gtk.Box):
         self._dim_tag = self.buffer.create_tag("paragraph-dim")
         self._refresh_dim_colors()
         self.buffer.connect("notify::cursor-position", self._on_cursor_moved)
+        self.buffer.connect("mark-set", self._on_mark_set)
         self.source_box = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL, hexpand=True, vexpand=True
         )
@@ -334,18 +335,6 @@ class EditorPage(Gtk.Box):
         else:
             text = self.snapshot_text()
         set_clipboard_utf8(text)
-        return text
-
-    def copy_as_encoded(self, encoding: str) -> str:
-        """把选区（无选区则整篇）按指定编码写入剪贴板，返回写入的文本。"""
-        buf = self.buffer
-        bounds = buf.get_selection_bounds()
-        if bounds:
-            start, end = bounds
-            text = buf.get_text(start, end, False)
-        else:
-            text = self.snapshot_text()
-        set_clipboard_encoded(text, encoding)
         return text
 
     def set_format(self, fmt: str) -> None:
@@ -711,6 +700,11 @@ class EditorPage(Gtk.Box):
         if self._dim_on:
             self._schedule_dim()
         self._schedule_cursor_sync()
+
+    def _on_mark_set(self, _buf, _iter, mark) -> None:
+        """insert / selection_bound 标记变化 → 通知状态栏刷新选区统计。"""
+        if mark in (self.buffer.get_insert(), self.buffer.get_selection_bound()):
+            self.emit("selection-changed")
 
     def _schedule_typewriter(self) -> None:
         if self._typewriter_idle is not None:
@@ -1473,7 +1467,7 @@ class EditorPage(Gtk.Box):
             return span
         insert = self.buffer.get_iter_at_mark(self.buffer.get_insert())
         line = insert.get_line()
-        if op in ("dedup", "blank", "sort"):
+        if op in ("dedup", "blank", "sort", "add-line-numbers", "strip-lines"):
             return 0, max(0, line_count - 1)
         return line, line
 
@@ -2009,6 +2003,8 @@ class EditorPage(Gtk.Box):
             ("下方插入空行", "win.line-insert-below"),
             ("删除重复行", "win.line-dedup"),
             ("删除空行", "win.line-blank"),
+            ("增加行号", "win.line-add-line-numbers"),
+            ("删除行首尾空格", "win.line-strip-lines"),
         ):
             ops.append(label, action)
         sort = Gio.Menu()
@@ -2016,10 +2012,14 @@ class EditorPage(Gtk.Box):
             sort.append(label, f"win.line-sort('{mode}')")
         ops.append_submenu("行排序", sort)
         enc = Gio.Menu()
-        for label, name in COPY_ENCODINGS:
-            enc.append(label, f"win.copy-as-encoding('{name}')")
+        for label, token in doc_encoding.ENCODING_CHOICES:
+            enc.append(label, f"win.doc-encoding('{token}')")
+        le = Gio.Menu()
+        for label, token in doc_encoding.LINE_ENDING_CHOICES:
+            le.append(label, f"win.doc-line-ending('{token}')")
+        enc.append_submenu("换行符", le)
         menu = Gio.Menu()
-        menu.append_submenu("复制为其它编码", enc)
+        menu.append_submenu("编码与换行", enc)
         menu.append_submenu("行操作", ops)
         menu.append("历史版本", "win.versions")
         menu.append("格式化排版", "win.format-doc")
@@ -2054,15 +2054,33 @@ class EditorPage(Gtk.Box):
         return it.get_line() + 1, it.get_line_offset() + 1
 
     def stats(self) -> tuple[int, int]:
-        text = self.snapshot_text()
-        cjk = 0
-        latin_chars: list[str] = []
-        for ch in text:
-            code = ord(ch)
-            if 0x3040 <= code <= 0x30FF or 0x3400 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF:
-                cjk += 1
-                latin_chars.append(" ")
-            else:
-                latin_chars.append(ch)
-        words = len("".join(latin_chars).split())
-        return len(text), words
+        return count_stats(self.snapshot_text())
+
+    def selection_stats(self) -> tuple[int, int] | None:
+        """选区字符/词统计（1.18.48）：无选区返回 None，状态栏沿用全文缓存。
+
+        选区文本取 buffer 原始可见内容（折叠物理移除的部分不在选区内）。
+        """
+        start, end = self._md_sel_offsets()
+        if start >= end:
+            return None
+        buf = self.buffer
+        text = buf.get_text(
+            buf.get_iter_at_offset(start), buf.get_iter_at_offset(end), True
+        )
+        return count_stats(text)
+
+
+def count_stats(text: str) -> tuple[int, int]:
+    """字符数与中英混排词数（CJK 按字计、其余按空白分词）。"""
+    cjk = 0
+    latin_chars: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if 0x3040 <= code <= 0x30FF or 0x3400 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF:
+            cjk += 1
+            latin_chars.append(" ")
+        else:
+            latin_chars.append(ch)
+    words = len("".join(latin_chars).split())
+    return len(text), words

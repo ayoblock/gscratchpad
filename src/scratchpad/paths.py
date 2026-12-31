@@ -10,7 +10,7 @@ from pathlib import Path
 
 APP_ID = "io.github.gscratchpad.Gscratchpad"
 APP_NAME = "Inksolk"
-APP_VERSION = "1.18.47"
+APP_VERSION = "1.18.48"
 DATA_DIR_NAME = "gscratchpad"
 LEGACY_DATA_DIR_NAME = "gnome-scratchpad"
 

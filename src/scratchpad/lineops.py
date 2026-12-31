@@ -8,7 +8,8 @@
 - 行号一律 0 基，span=(start, end) 为闭区间；
 - duplicate / delete / move-up / move-down / split / join / insert-above /
   insert-below 作用于选区覆盖的整行，无选区时退化为光标所在行；
-- dedup / blank / sort 作用于选区覆盖的整行，无选区时作用于全文；
+- dedup / blank / sort / add-line-numbers / strip-lines 作用于选区覆盖的整行，
+  无选区时作用于全文；
 - 去重保留首次出现的行（整行精确相等才算重复）；空行指 strip() == "" 的行；
 - 合并选取行：逐行 strip() 后跳过空行，以单个空格连接；
 - 按字数排序的「字数」为行内字符数（Unicode 码点数，len(line)）；
@@ -31,6 +32,8 @@ LINE_OPS = (
     "dedup",
     "blank",
     "sort",
+    "add-line-numbers",
+    "strip-lines",
 )
 
 SORT_MODES = (
@@ -156,6 +159,26 @@ def sort_lines(
     return list(lines)
 
 
+def add_line_numbers(lines: list[str], start: int, end: int) -> tuple[list[str], int]:
+    """在 [start, end] 行前加行号 `N. `；N 为该行的 1 基文档绝对行号。
+
+    选区首行是第 K 行就从 K 起编号；无选区时 _line_span 返回 (0, len-1)，
+    即从全文首行 1 起编号。空行同样加行号，保持行号与文档行一一对应。
+    """
+    out = list(lines)
+    for i in range(start, end + 1):
+        out[i] = f"{i + 1}. {out[i]}"
+    return out, start
+
+
+def strip_lines(lines: list[str], start: int, end: int) -> tuple[list[str], int]:
+    """删除 [start, end] 行首尾空白（str.strip）；返回目标光标行。"""
+    out = list(lines)
+    for i in range(start, end + 1):
+        out[i] = out[i].strip()
+    return out, start
+
+
 def transform(
     op: str,
     lines: list[str],
@@ -202,4 +225,10 @@ def transform(
             + lines[end + 1 :],
             start,
         )
+    if op == "add-line-numbers":
+        numbered, cursor = add_line_numbers(lines, start, end)
+        return numbered, cursor
+    if op == "strip-lines":
+        stripped, cursor = strip_lines(lines, start, end)
+        return stripped, cursor
     return None
