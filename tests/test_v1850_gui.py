@@ -118,14 +118,24 @@ class V1850Test:
         page = w._current_page()
         buf = page.buffer
         buf.place_cursor(buf.get_iter_at_line(2)[1])
-        # 直接走窗口回调（绕过弹框输入），验证持久化与跳转
-        w._on_annotation_add(page, 2, "print('hi')", "检查输出")
+        # 走真实弹框路径（1.18.51 修复：GTK4 TextView 无 placeholder + Adw.Dialog 用 closed 信号）
+        w.activate_action("win.annotation-add")
+        dlg = w._annotations_dialog
+        if dlg is not None:
+            self.out["annotation_dialog_opened"] = True
+            dlg._entry.get_buffer().set_text("检查输出")
+            dlg._on_add_clicked(None)
+        else:
+            self.out["annotation_dialog_opened"] = False
         anns = w._annotations_of(page)
         self.out["annotation_added"] = len(anns) == 1 and anns[0].text == "检查输出"
         self.out["annotation_meta_persisted"] = bool(w.store.get_meta(ann_mod.META_KEY))
+        w.activate_action("win.annotations")  # 查看批注：复用同一弹框刷新
+        self.out["annotation_view_reuses_dialog"] = w._annotations_dialog is dlg
         w._on_annotation_jump(page, 0)  # 第 0 行有内容，跳转并选中整行
         self.out["annotation_jump_selects_line"] = buf.get_has_selection()
-        w._on_annotation_delete(page, anns[0].id)
+        if anns:
+            w._on_annotation_delete(page, anns[0].id)
         self.out["annotation_deleted"] = len(w._annotations_of(page)) == 0
         self.at(0.2, self.s4_actions)
 
@@ -137,7 +147,7 @@ class V1850Test:
         labels = [c.label for s in w._menu_sections() for c in s.items]
         self.out["cmd_comment"] = any("注释 / 取消注释" == x for x in labels)
         self.out["cmd_annotations"] = any("查看批注…" == x for x in labels)
-        self.out["cmd_hex"] = any("十六进制打开本机文件…" in x for x in labels)
+        self.out["cmd_hex"] = any("HEX编辑器" == x for x in labels)
         self.finish()
 
 

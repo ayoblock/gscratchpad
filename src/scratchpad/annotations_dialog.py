@@ -74,10 +74,24 @@ class AnnotationsDialog(Adw.Dialog):
         self._entry.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self._entry.set_size_request(-1, 64)
         self._entry.set_css_classes(["annotation-entry"])
-        self._entry.set_placeholder_text("输入审阅备注…")
         frame = Gtk.Frame()
         frame.set_child(self._entry)
-        add_box.append(frame)
+        # GTK4 的 Gtk.TextView 无 placeholder API，用叠放的 dim-label 实现占位提示
+        self._placeholder = Gtk.Label(
+            label="输入审阅备注…",
+            xalign=0,
+            css_classes=["dim-label"],
+        )
+        self._placeholder.set_can_target(False)
+        self._placeholder.set_halign(Gtk.Align.START)
+        self._placeholder.set_valign(Gtk.Align.START)
+        self._placeholder.set_margin_top(8)
+        self._placeholder.set_margin_start(8)
+        overlay = Gtk.Overlay()
+        overlay.set_child(frame)
+        overlay.add_overlay(self._placeholder)
+        self._entry.get_buffer().connect("changed", self._on_entry_changed)
+        add_box.append(overlay)
 
         add_btn = Gtk.Button(label="添加批注", css_classes=["suggested-action"])
         add_btn.set_halign(Gtk.Align.END)
@@ -165,6 +179,10 @@ class AnnotationsDialog(Adw.Dialog):
         edit_btn.connect("clicked", self._on_edit_clicked, a)
         box.append(edit_btn)
         return box
+
+    def _on_entry_changed(self, buf) -> None:
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        self._placeholder.set_visible(not text)
 
     def _on_add_clicked(self, *_args) -> None:
         buf = self._entry.get_buffer()

@@ -886,7 +886,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("版本历史…", "win.versions", keywords="version history 版本 历史 快照 恢复 restore"),
                     Command("格式化排版", "win.format-doc", keywords="format 格式化 排版"),
                     Command("管道外部命令…", "win.pipe", keywords="pipe filter 管道 外部命令 sort awk"),
-                    Command("十六进制打开本机文件…", "win.hex-open", keywords="hex binary 十六进制 二进制 字节 编辑"),
+                    Command("HEX编辑器", "win.hex-open", keywords="hex binary 十六进制 二进制 字节 编辑"),
                     Command("简体 → 繁体", "win.convert-s2t", keywords="convert 简繁 繁体"),
                     Command("繁体 → 简体", "win.convert-t2s", keywords="convert 简繁 简体"),
                     Command("在目录中搜索…", "win.fs-search", keywords="search 目录 搜索 files"),
@@ -3056,14 +3056,13 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             on_jump=lambda ln: self._on_annotation_jump(page, ln),
         )
         self._annotations_dialog = dlg
-        dlg.connect("close-request", self._on_annotations_closed)
+        dlg.connect("closed", self._on_annotations_closed)
         dlg.present(self)
         if add_focus:
             dlg.focus_entry()
 
-    def _on_annotations_closed(self, _dlg) -> bool:
+    def _on_annotations_closed(self, _dlg) -> None:
         self._annotations_dialog = None
-        return False
 
     def _refresh_annotations_dialog(self, page: EditorPage) -> None:
         dlg = self._annotations_dialog
