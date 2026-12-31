@@ -27,27 +27,14 @@ class AnnotationsPanel(Gtk.Box):
         self._current_line = 0
         self._current_anchor = ""
 
-        bar = Gtk.Box(
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=6,
-            margin_start=12,
-            margin_end=6,
-            margin_top=6,
-            margin_bottom=2,
-        )
-        bar.append(Gtk.Image(icon_name="annotations-text-symbolic", css_classes=["dim-label"]))
-        self.count_label = Gtk.Label(label="批注", xalign=0, hexpand=True,
-                                     css_classes=["dim-label"])
-        bar.append(self.count_label)
-        self.append(bar)
-
-        # ---- 内嵌新增区：当前行 + 锚点摘要 + 输入行 + 添加按钮
+        # ---- 内嵌新增区：当前行 + 锚点摘要 + 下划线输入行 + 无边框发送按钮
+        # 1.18.53：移除原「图标 + 批注」标题行，与顶部「大纲 / 批注」页签去重
         add_box = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
             spacing=5,
             margin_start=12,
             margin_end=12,
-            margin_top=4,
+            margin_top=8,
             margin_bottom=8,
         )
         self.line_label = Gtk.Label(label="为第 1 行添加批注", xalign=0,
@@ -59,12 +46,18 @@ class AnnotationsPanel(Gtk.Box):
         )
         add_box.append(self.anchor_label)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self.entry = Gtk.Entry(placeholder_text="输入审阅备注…", hexpand=True)
+        self.entry = Gtk.Entry(
+            placeholder_text="输入审阅备注…", hexpand=True,
+            css_classes=["annotation-entry"],
+        )
         self.entry.connect("activate", self._on_add_clicked)
-        add_btn = Gtk.Button(label="添加", css_classes=["suggested-action"])
-        add_btn.connect("clicked", self._on_add_clicked)
+        self.send_btn = Gtk.Button(
+            icon_name="send-to-symbolic", tooltip_text="添加批注",
+            css_classes=["annotation-send"],
+        )
+        self.send_btn.connect("clicked", self._on_add_clicked)
         row.append(self.entry)
-        row.append(add_btn)
+        row.append(self.send_btn)
         add_box.append(row)
         self.append(add_box)
 
@@ -95,9 +88,6 @@ class AnnotationsPanel(Gtk.Box):
     def _render(self) -> None:
         while (child := self.listbox.get_first_child()) is not None:
             self.listbox.remove(child)
-        self.count_label.set_text(
-            f"批注 · {len(self._annotations)}" if self._annotations else "批注"
-        )
         for a in self._annotations:
             self.listbox.append(self._row(a))
 

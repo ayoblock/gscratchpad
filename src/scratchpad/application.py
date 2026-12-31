@@ -232,6 +232,43 @@ window.dark .sidebar-dock { background: #2c2c2a; }
 .outline-toggle:active {
   background-color: alpha(@window_fg_color, 0.14);
 }
+/* 批注栏输入区：无边框下划线输入框 + 无边框纸飞机发送按钮（1.18.53） */
+entry.annotation-entry {
+  background: transparent;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  border-bottom: 1px solid alpha(@window_fg_color, 0.30);
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+  padding: 4px 2px;
+  min-height: 24px;
+}
+entry.annotation-entry:focus {
+  border-bottom-color: @accent_color;
+  box-shadow: none;
+  outline: none;
+}
+button.annotation-send {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px;
+  margin: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  outline: none;
+  color: @accent_color;
+}
+button.annotation-send:hover {
+  background-color: alpha(@window_fg_color, 0.08);
+}
+button.annotation-send:active {
+  background-color: alpha(@window_fg_color, 0.14);
+}
 
 /* 磁盘树：普通 Box 里的行（不用 ListBox，见 sidebar.py 里的说明） */
 .disk-tree {

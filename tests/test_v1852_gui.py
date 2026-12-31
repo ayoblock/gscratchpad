@@ -107,7 +107,13 @@ class V1852Test:
             len(anns) == 1 and anns[0].text == "检查输出" and ap.entry.get_text() == ""
         )
         self.out["list_renders_row"] = ap.listbox.get_first_child() is not None
-        self.out["count_label"] = ap.count_label.get_text() == "批注 · 1"
+        # 1.18.53：移除「图标 + 批注」标题行，输入区改下划线 + 纸飞机发送按钮
+        self.out["title_row_removed"] = not hasattr(ap, "count_label")
+        self.out["entry_underline_style"] = "annotation-entry" in ap.entry.get_css_classes()
+        self.out["send_icon_style"] = (
+            ap.send_btn.get_icon_name() == "send-to-symbolic"
+            and "annotation-send" in ap.send_btn.get_css_classes()
+        )
 
         # 命令入口仍走页内栏
         w.activate_action("win.annotations")
