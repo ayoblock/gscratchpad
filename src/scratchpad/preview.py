@@ -36,6 +36,7 @@ class PreviewPane(Gtk.Box):
 
     __gsignals__ = {
         "rendered": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "fold-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     # 分屏滚动同步（1.18.30）：rAF 节流的滚动上报脚本，经 UserContentManager
@@ -116,6 +117,8 @@ class PreviewPane(Gtk.Box):
         # 代码块自动换行全局默认（1.18.43）：False = 现状（不折行，横向滚动）
         self._code_block_wrap = False
         self._code_wrap_script = None
+        # 预览折叠单元数（1.18.49，由 JS foldstate 上报）
+        self._fold_count = 0
 
         self._placeholder = Gtk.Label(
             label="预览将在此处显示", css_classes=["dim-label"], vexpand=True, hexpand=True
@@ -153,6 +156,24 @@ class PreviewPane(Gtk.Box):
         "var nq=c.querySelectorAll('blockquote');"
         "for(var j=0;j<nq.length;j++)nq[j].parentNode.removeChild(nq[j]);"
         "return c.textContent||'';}"
+        # 1.18.49：预览折叠（逐块/逐段 + 一键全部）。纯 DOM/CSS 视觉隐藏，
+        # 不改源码 buffer、不联动编辑器折叠态、不影响落盘全文。
+        # 折叠单元分两类：代码块（.gs-blockwrap > pre）与标题段落
+        # （h1..h6 与其后到下一同级/更高级标题之间的兄弟节点）。
+        "window.__gsFoldUnits=[];"
+        "function reportFold(){var n=0;for(var i=0;i<window.__gsFoldUnits.length;i++)"
+        "if(window.__gsFoldUnits[i].on)n++;"
+        "try{window.webkit.messageHandlers.foldstate.postMessage(JSON.stringify({count:n}));}"
+        "catch(e){}}"
+        "function addFoldUnit(btn,apply){var u={btn:btn,apply:apply,on:false};"
+        "btn.addEventListener('click',function(ev){ev.stopPropagation();"
+        "u.on=!u.on;apply(u.on);btn.classList.toggle('gs-blk-on',u.on);"
+        "btn.textContent=u.on?'展开':'折叠';reportFold();});"
+        "window.__gsFoldUnits.push(u);}"
+        "window.__gsFoldAll=function(on){"
+        "for(var i=0;i<window.__gsFoldUnits.length;i++){var u=window.__gsFoldUnits[i];"
+        "u.on=!!on;u.apply(u.on);u.btn.classList.toggle('gs-blk-on',u.on);"
+        "u.btn.textContent=u.on?'展开':'折叠';}reportFold();};"
         "function enhance(){"
         "var pres=document.querySelectorAll('pre');"
         "for(var i=0;i<pres.length;i++){var pre=pres[i];"
@@ -167,11 +188,15 @@ class PreviewPane(Gtk.Box):
         "p.style.whiteSpace=on?'':'pre-wrap';"
         "ev.currentTarget.classList.toggle('gs-blk-on',!on);});})(pre);"
         "bar.appendChild(wb);"
-        "if(window.__gsCodeWrap===true){p.style.whiteSpace='pre-wrap';wb.classList.add('gs-blk-on');}"
+        "if(window.__gsCodeWrap===true){pre.style.whiteSpace='pre-wrap';wb.classList.add('gs-blk-on');}"
         "var cb=mkbtn('复制');"
         "(function(c,b){cb.addEventListener('click',function(ev){ev.stopPropagation();"
         "copyVia(c,c.textContent||'',ev.currentTarget);});})(code,cb);"
-        "bar.appendChild(cb);}"
+        "bar.appendChild(cb);"
+        "var fb=mkbtn('折叠');fb.classList.add('gs-fold-btn');"
+        "var wrap=bar.parentNode;"
+        "(function(w){addFoldUnit(fb,function(on){w.classList.toggle('gs-folded',on);});})(wrap);"
+        "bar.appendChild(fb);}"
         "var qs=document.querySelectorAll('blockquote');"
         "for(var k=0;k<qs.length;k++){var q=qs[k];"
         "if(q.closest('.gs-blockwrap'))continue;"
@@ -179,7 +204,28 @@ class PreviewPane(Gtk.Box):
         "var cb2=mkbtn('复制');"
         "(function(n,b){cb2.addEventListener('click',function(ev){ev.stopPropagation();"
         "copyVia(n,plainText(n),ev.currentTarget);});})(q,cb2);"
-        "bar2.appendChild(cb2);}}"
+        "bar2.appendChild(cb2);}"
+        # 标题段落折叠：预览端采用非嵌套逐段语义（每个标题 + 其后直到
+        # 下一个任意标题之间的兄弟节点），避免 DOM 包裹把子标题吞进父段、
+        # 导致子标题无法独立折叠；与代码块按钮各自独立（Q2A）。
+        "var hs=document.querySelectorAll('h1,h2,h3,h4,h5,h6');"
+        "for(var h=0;h<hs.length;h++){(function(hd){"
+        "if(hd.closest('.gs-fold-wrap')||hd.querySelector('.gs-fold-btn'))return;"
+        "var nodes=[],sib=hd.nextElementSibling;"
+        "while(sib){if(/^H[1-6]$/.test(sib.tagName))break;"
+        "nodes.push(sib);sib=sib.nextElementSibling;}"
+        "var hasContent=false;for(var m=0;m<nodes.length;m++)"
+        "if((nodes[m].textContent||'').trim()){hasContent=true;break;}"
+        "if(!hasContent)return;"
+        "var fw=document.createElement('div');fw.className='gs-fold-wrap';"
+        "if(hd.parentNode)hd.parentNode.insertBefore(fw,hd);"
+        "fw.appendChild(hd);for(var m2=0;m2<nodes.length;m2++)fw.appendChild(nodes[m2]);"
+        "var hb=mkbtn('折叠');hb.classList.add('gs-fold-btn');"
+        "hd.appendChild(hb);"
+        "addFoldUnit(hb,function(on){for(var q2=0;q2<nodes.length;q2++)"
+        "nodes[q2].classList.toggle('gs-sec-folded',on);});"
+        "})(hs[h]);}"
+        "reportFold();}"
         "function boot(){enhance();"
         "var t=null;"
         "new MutationObserver(function(){if(t)clearTimeout(t);"
@@ -200,6 +246,15 @@ class PreviewPane(Gtk.Box):
         ".gs-blk-btn.gs-blk-on{opacity:1;background:var(--fg);color:var(--bg);}"
         ".gs-blockwrap > pre{padding-top:34px !important;}"
         ".gs-blockwrap > blockquote{padding-top:30px !important;}"
+        # 1.18.49 预览折叠样式：代码块折叠隐藏 pre 内容但保留按钮排；
+        # 标题段落折叠隐藏其后节点（gs-sec-folded），与代码块 class 隔离。
+        ".gs-blockwrap.gs-folded > pre{display:none !important;}"
+        ".gs-blockwrap.gs-folded{min-height:34px;}"
+        ".gs-sec-folded{display:none !important;}"
+        ".gs-fold-btn{margin-left:6px;vertical-align:middle;font-weight:normal;}"
+        ".gs-fold-wrap > h1 > .gs-fold-btn,.gs-fold-wrap > h2 > .gs-fold-btn,"
+        ".gs-fold-wrap > h3 > .gs-fold-btn,.gs-fold-wrap > h4 > .gs-fold-btn,"
+        ".gs-fold-wrap > h5 > .gs-fold-btn,.gs-fold-wrap > h6 > .gs-fold-btn{float:right;}"
     )
 
     def _ensure_view(self) -> WebKit.WebView:
@@ -234,6 +289,9 @@ class PreviewPane(Gtk.Box):
         # 预览块工具条（代码块换行/复制、引用块复制）：每次加载结束时执行
         manager.register_script_message_handler("blockcopy")
         manager.connect("script-message-received::blockcopy", self._on_block_copy_message)
+        # 预览折叠态上报（1.18.49）：用于窗口层状态栏折叠按钮标签与一键切换
+        manager.register_script_message_handler("foldstate")
+        manager.connect("script-message-received::foldstate", self._on_fold_state_message)
         # 代码块自动换行全局默认（1.18.43）：START 级脚本在每个文档加载前
         # 写入 window.__gsCodeWrap，块工具条 enhance() 据此设初始折行态；
         # 开关切换时用 set_code_block_wrap 换脚本并即时作用当前页面。
@@ -347,6 +405,27 @@ class PreviewPane(Gtk.Box):
         self._restore_scroll()
         self._apply_pending_heading()
         self.emit("rendered")
+
+    def _on_fold_state_message(self, _manager, value) -> None:
+        """预览折叠单元计数上报（1.18.49）。"""
+        try:
+            payload = json.loads(value.to_string())
+            self._fold_count = int(payload.get("count", 0))
+        except Exception:  # noqa: BLE001 - 非法报文直接丢弃
+            return
+        self.emit("fold-changed")
+
+    def fold_all(self, on: bool) -> None:
+        """一键折叠/展开预览页全部代码块与标题段落（1.18.49）。"""
+        if self._view is None:
+            return
+        self._view.evaluate_javascript(
+            "if(window.__gsFoldAll)window.__gsFoldAll(" + ("true" if on else "false") + ");",
+            -1, None, None, None, None, None,
+        )
+
+    def has_folds(self) -> bool:
+        return self._fold_count > 0
 
     def _on_block_copy_message(self, _manager, value) -> None:
         """预览块「复制」按钮回传：无格式纯文本 → 系统 Clipboard（text/plain）。"""

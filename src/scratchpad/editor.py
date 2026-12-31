@@ -2014,10 +2014,9 @@ class EditorPage(Gtk.Box):
         enc = Gio.Menu()
         for label, token in doc_encoding.ENCODING_CHOICES:
             enc.append(label, f"win.doc-encoding('{token}')")
-        le = Gio.Menu()
+        # 换行符平铺（1.18.49）：不再套二级「换行符」子菜单，与编码项同级列出
         for label, token in doc_encoding.LINE_ENDING_CHOICES:
-            le.append(label, f"win.doc-line-ending('{token}')")
-        enc.append_submenu("换行符", le)
+            enc.append(label, f"win.doc-line-ending('{token}')")
         menu = Gio.Menu()
         menu.append_submenu("编码与换行", enc)
         menu.append_submenu("行操作", ops)

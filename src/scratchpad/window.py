@@ -1616,6 +1616,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page.connect("stats-changed", self._on_page_stats, page)
         page.connect("cursor-moved", self._on_page_cursor, page)
         page.connect("selection-changed", self._on_page_selection, page)
+        page.preview.connect("fold-changed", self._on_preview_fold_changed, page)
         page.connect("request-toast", self._on_page_request_toast, page)
         page.buffer.connect("notify::can-undo", self._on_undo_state_changed, page)
         page.buffer.connect("notify::can-redo", self._on_undo_state_changed, page)
@@ -2023,14 +2024,32 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         self._sync_fold_button(page)
         self._update_cursor(page)
 
+    def _preview_visible(self) -> bool:
+        """预览面板当前是否可见（预览模式或分屏模式）。"""
+        return self.mode in (MODE_PREVIEW, MODE_SPLIT)
+
+    def _on_preview_fold_changed(self, _preview, page) -> None:
+        if self.tabview.get_selected_page() is page.tab:
+            self._sync_fold_button(page)
+
     def _sync_fold_button(self, page: EditorPage | None = None) -> None:
         page = page if page is not None else self._current_page()
-        folded = bool(page is not None and page._folding.has_folds())
+        if page is None:
+            folded = False
+        elif self._preview_visible():
+            # 预览可见时优先反映预览折叠态（1.18.49）
+            folded = page.preview.has_folds()
+        else:
+            folded = page._folding.has_folds()
         self.fold_button.set_label("展开" if folded else "折叠")
 
     def _fold_all(self) -> None:
         page = self._current_page()
         if page is None:
+            return
+        if self._preview_visible():
+            page.preview.fold_all(True)
+            self._sync_fold_button(page)
             return
         n = page._folding.fold_all()
         self._sync_fold_button(page)
@@ -2041,7 +2060,10 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page = self._current_page()
         if page is None:
             return
-        page._folding.unfold_all()
+        if self._preview_visible():
+            page.preview.fold_all(False)
+        else:
+            page._folding.unfold_all()
         self._sync_fold_button(page)
 
     def toggle_fold_all(self) -> None:
@@ -2049,7 +2071,9 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page = self._current_page()
         if page is None:
             return
-        if page._folding.has_folds():
+        folded = (page.preview.has_folds() if self._preview_visible()
+                  else page._folding.has_folds())
+        if folded:
             self._unfold_all()
         else:
             self._fold_all()
@@ -2098,6 +2122,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
             page.set_mode(mode)
             page.view.grab_focus()
             self._save_doc_mode(page)
+        self._sync_fold_button(page)
 
     def toggle_source_preview(self) -> None:
         self.set_mode(MODE_PREVIEW if self.mode != MODE_PREVIEW else MODE_SOURCE)
@@ -3984,6 +4009,7 @@ class ScratchpadWindow(Adw.ApplicationWindow):
         page.connect("stats-changed", self._on_page_stats, page)
         page.connect("cursor-moved", self._on_page_cursor, page)
         page.connect("selection-changed", self._on_page_selection, page)
+        page.preview.connect("fold-changed", self._on_preview_fold_changed, page)
         page.connect("request-toast", self._on_page_request_toast, page)
         page.buffer.connect("notify::can-undo", self._on_undo_state_changed, page)
         page.buffer.connect("notify::can-redo", self._on_undo_state_changed, page)
