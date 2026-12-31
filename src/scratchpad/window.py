@@ -818,24 +818,6 @@ class ScratchpadWindow(Adw.ApplicationWindow):
                     Command("打开本机文件…", "win.open-file", keywords="open 打开 文件"),
                     Command("打开远程文件", "win.remote-open", keywords="webdav sftp ssh remote 远程 打开"),
                     Command("保存到本机文件", "win.save-file", keywords="save 保存 写入"),
-                    *[
-                        Command(
-                            f"保存编码：{label}",
-                            "win.doc-encoding",
-                            token,
-                            keywords=f"encoding charset 编码 UTF GBK BOM {label}",
-                        )
-                        for label, token in doc_encoding.ENCODING_CHOICES
-                    ],
-                    *[
-                        Command(
-                            f"换行符：{label}",
-                            "win.doc-line-ending",
-                            token,
-                            keywords=f"line ending 换行 CRLF LF {label}",
-                        )
-                        for label, token in doc_encoding.LINE_ENDING_CHOICES
-                    ],
                     Command("重命名标签", "win.rename-tab", keywords="rename 改名"),
                     Command("插入图片…", "win.insert-image", keywords="image 图片 插图"),
                     Command("导出为 PDF…", "win.export-pdf", keywords="pdf 导出 打印 export"),

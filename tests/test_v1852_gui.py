@@ -133,6 +133,17 @@ class V1852Test:
         # 页内大纲列表仍完整
         self.out["outline_list_intact"] = panel.outline_list.get_first_child() is not None
 
+        # 1.18.53：命令菜单「文档」分组移除「保存编码：…」「换行符：…」共 6 项，
+        # 但右键「编码与换行」与动作仍保留
+        doc_sec = [s for s in w._menu_sections() if s.title == "文档"][0]
+        self.out["doc_menu_no_encoding_items"] = not any(
+            c.label.startswith(("保存编码：", "换行符：")) for c in doc_sec.items
+        )
+        self.out["encoding_actions_kept"] = (
+            w.lookup_action("doc-encoding") is not None
+            and w.lookup_action("doc-line-ending") is not None
+        )
+
         self.finish()
 
 
